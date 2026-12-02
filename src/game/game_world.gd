@@ -1,0 +1,325 @@
+class_name GameWorld
+extends Node2D
+## The placeholder farmstead: one TileMapLayer per entry in
+## `assets/manifest.json`, built in manifest order, plus the solid-cell grid the
+## actor collides with. This file is a grid test, not art: if these numbers read
+## as a farm, the art has something to fill in.
+
+const FARMSTEAD := Rect2i(16, 10, 26, 20) # fenced paddock: x 16..41, y 10..29
+const POND := Rect2i(5, 22, 8, 6)         # wilds, outside the fence
+# Walls are three tiles tall (96px) because a house shorter than the actor cell
+# reads as a shed the player could pick up. base row = 16, so the roof rows are
+# 13 (eave) and 12 (ridge) and row 11 stays grass between the roof and the fence.
+const COTTAGE := Rect2i(19, 14, 8, 3)     # walls x 19..26, y 14..16
+const GATE_X := 22                            # lines up with the door column
+const BED_RECTS: Array[Rect2i] = [
+	# Two bed rows below the cottage; none of them crosses the lane column.
+	Rect2i(17, 18, 4, 3), Rect2i(24, 18, 6, 3), Rect2i(33, 18, 6, 3),
+	Rect2i(17, 23, 4, 3), Rect2i(24, 23, 6, 3), Rect2i(33, 23, 6, 3),
+]
+const LANE_ROWS := Vector2i(17, 31) # path rows 17..30: door, gate, one row out
+
+var kit: AssetKit
+var layers: Dictionary = {}              # manifest layer name -> TileMapLayer
+var solid: PackedByteArray = PackedByteArray() # 1 byte per cell; no bool array in 4.7
+var light_anchors: Array[Vector2] = []   # world px, consumed by DayNight
+var beds: Array[Dictionary] = []         # planted rects, consumed by CropField
+
+
+func build(asset_kit: AssetKit) -> void:
+	kit = asset_kit
+	solid.resize(Grid.WORLD_TILES.x * Grid.WORLD_TILES.y)
+	_build_layers()
+	_author_ground()
+	_author_water()
+	_author_beds()
+	_author_fences()
+	_author_cottage()
+	_author_wilds()
+
+
+func open(cell: Vector2i) -> bool:
+	if not Grid.in_world(cell):
+		return false
+	return solid[Grid.index(cell)] == 0
+
+
+func layer(name: String) -> TileMapLayer:
+	return layers[name]
+
+
+func _build_layers() -> void:
+	for layer_value in kit.manifest["layers"]:
+		var config: Dictionary = layer_value
+		# crops are pooled Sprite2D plants, not tilemap cells: growth frames and
+		# Y-sort both need sub-tile precision a tile grid cannot give them.
+		if not config.has("tiles"):
+			continue
+		var name: String = String(config["name"])
+		var tile_map := TileMapLayer.new()
+		tile_map.name = name
+		tile_map.tile_set = kit.tile_set_for(name)
+		if bool(config.get("y_sort", false)):
+			tile_map.y_sort_enabled = true
+			# sort key = the bottom edge of the cell, i.e. where the feet are.
+			tile_map.y_sort_origin = Grid.TILE
+		add_child(tile_map)
+		layers[name] = tile_map
+
+
+func _author_ground() -> void:
+	var grass := _names_starting_with("ground", "grass_")
+	var ground := layer("ground")
+	for y in Grid.WORLD_TILES.y:
+		for x in Grid.WORLD_TILES.x:
+			var cell := Vector2i(x, y)
+			if Grid.contains(POND, cell):
+				continue
+			_stamp(ground, cell, "ground", grass[_hash(x, y) % grass.size()], false)
+	for y in range(LANE_ROWS.x, LANE_ROWS.y):
+		_stamp(ground, Vector2i(GATE_X, y), "ground", "path_stone", false)
+
+
+func _author_water() -> void:
+	var water := layer("water")
+	for cell in Grid.cells(POND):
+		# Two phases picked by hash. One tile means the wave lines of every pond
+		# row sit at the same y and the water reads as a ruled notepad.
+		var phase := "water_deep"
+		if _hash(cell.x, cell.y) % 2 == 1:
+			phase = "water_deep_2"
+		_stamp(water, cell, "water", phase, true)
+	# A rectangular pond needs the eight shore names the manifest declares, picked
+	# by neighbour test. When the 47-tile blob set exists this same test becomes
+	# an autotile configuration instead of a lookup.
+	for cell in Grid.cells(Rect2i(POND.position - Vector2i.ONE, POND.size + Vector2i(2, 2))):
+		if Grid.contains(POND, cell):
+			continue
+		_stamp(water, cell, "water", _shore_tile(cell), false)
+
+
+func _shore_tile(cell: Vector2i) -> String:
+	var north := Grid.contains(POND, cell + Vector2i(0, -1))
+	var east := Grid.contains(POND, cell + Vector2i(1, 0))
+	var south := Grid.contains(POND, cell + Vector2i(0, 1))
+	var west := Grid.contains(POND, cell + Vector2i(-1, 0))
+	if not (north or east or south or west):
+		# The ring's own corner: water is only across the diagonal, and a corner
+		# piece carries both sides of it.
+		if Grid.contains(POND, cell + Vector2i(-1, -1)):
+			north = true
+			west = true
+		elif Grid.contains(POND, cell + Vector2i(1, -1)):
+			north = true
+			east = true
+		elif Grid.contains(POND, cell + Vector2i(-1, 1)):
+			south = true
+			west = true
+		else:
+			south = true
+			east = true
+	# The suffix order has to match the tile names, and the names use the
+	# conventional compass pairs (ne, nw, se, sw). Appending in n,e,s,w order
+	# built "es" for a south-east corner, which is not a name the manifest declares
+	# - the warning was the code disagreeing with the art, not missing art.
+	var suffix := ""
+	if north:
+		suffix += "n"
+	if south:
+		suffix += "s"
+	if east:
+		suffix += "e"
+	if west:
+		suffix += "w"
+	var tile := "shore_water_" + suffix
+	if kit.source_id("water", tile) < 0:
+		push_warning("no shore tile for suffix: %s" % suffix)
+		return "water_deep"
+	return tile
+
+
+func _author_beds() -> void:
+	var ground := layer("ground")
+	var crops := _layer_config("crops")
+	var sets: Array = crops["sets"]
+	var bed_index := 0
+	for bed_rect in BED_RECTS:
+		for cell in Grid.cells(bed_rect):
+			# tilled rows are walkable to look at but not to walk on: the farm
+			# rule is enforced by the grid, not by a sign.
+			# Two furrow phases picked by hash: one tile across a 6x3 bed lines
+			# every furrow up into one unbroken stripe, which is what made the
+			# beds read as rectangles of striped carpet rather than dug ground.
+			var soil := "soil_tilled"
+			if _hash(cell.x, cell.y) % 2 == 1:
+				soil = "soil_tilled_2"
+			_stamp(ground, cell, "ground", soil, true)
+		beds.append({ "rect": bed_rect, "crop": String(sets[bed_index % sets.size()]) })
+		bed_index += 1
+
+
+func _author_fences() -> void:
+	var walls := layer("walls")
+	var left := FARMSTEAD.position.x
+	var right := FARMSTEAD.end.x - 1
+	var top := FARMSTEAD.position.y
+	var bottom := FARMSTEAD.end.y - 1
+	# A paddock is only fenced if the rails run continuously, so every tile of
+	# the outline carries rails - including the posts, whose art repeats them
+	# behind the upright. The gate is one cell on the lane's own side, with a
+	# heavy jamb either side: a three-cell hole reads as a fence that fell down,
+	# and an opening on a side with no path reads as a gate left open for no reason.
+	var rows: Array[int] = [top, bottom]
+	for x in range(left, right + 1):
+		for row in rows:
+			if row == bottom and x == GATE_X:
+				continue # the lane's door
+			var tile := "fence_segment"
+			if x == left or x == right:
+				tile = "fence_post" # turns take the heavy upright
+			elif row == bottom and absi(x - GATE_X) == 1:
+				tile = "fence_post" # gate jambs too
+			_stamp(walls, Vector2i(x, row), "walls", tile, true)
+	var sides: Array[int] = [left, right]
+	for y in range(top + 1, bottom):
+		# Two rails with only corner posts read as a wire strung across the
+		# paddock, so the column gets its heavy upright every fifth row, which
+		# is how a real fence line spaces its posts.
+		var is_post := (y - top) % 5 == 0
+		for x in sides:
+			var side_tile := "fence_segment_v"
+			if is_post:
+				side_tile = "fence_post_v"
+			# The paddock's left and right sides run away from the camera, so
+			# their rails have to run top-to-bottom. Reusing the horizontal tile
+			# there is what made those two sides read as a fence that had fallen
+			# sideways.
+			_stamp(walls, Vector2i(x, y), "walls", side_tile, true)
+	for x in range(2, 14, 3):
+		_stamp(walls, Vector2i(x, 4), "walls", "hedge", true)
+
+
+func _author_cottage() -> void:
+	var build_kit := layer("build_kit")
+	var left := COTTAGE.position.x
+	var right := COTTAGE.end.x - 1
+	var base := COTTAGE.end.y - 1
+	# Every row is derived from the building's own height, so making the house
+	# taller is one constant change, not a set of magic row numbers. Three wall
+	# rows under two roof rows is the ratio that reads as a house at this scale:
+	# with two wall rows the eaves sit below the actor's shoulders and the whole
+	# thing read as a roof sitting on a plinth.
+	var wall_rows: Array[int] = []
+	for row in range(base - COTTAGE.size.y + 1, base + 1):
+		wall_rows.append(row)
+	var eave := base - COTTAGE.size.y
+	var ridge := eave - 1
+	for row in wall_rows:
+		for x in range(left, right + 1):
+			var tile := "wall_straight"
+			if x == left:
+				tile = "wall_corner_left"
+			elif x == right:
+				tile = "wall_corner_right"
+			if x == GATE_X and row == base:
+				tile = "door_32x64" # 64px tall art on one cell; _stamp lifts it
+			# A closed building blocks its whole footprint. An actor that reaches
+			# a cell under the roof otherwise reads as standing on top of it.
+			_stamp(build_kit, Vector2i(x, row), "build_kit", tile, true)
+	for x in range(left - 1, right + 2):
+		# Both roof rows fill their whole cell: the pass that "floated" had a
+		# ridge tile with ten transparent rows on top and an eave that was only a
+		# triangle.
+		if x == left or x == right:
+			# Gable ends close the roof above the wall corners, and they are
+			# 64px tall so one part carries both roof rows with its base kept
+			# on the eave line by _stamp.
+			var gable := "roof_gable_left_32x64"
+			if x == right:
+				gable = "roof_gable_right_32x64"
+			_stamp(build_kit, Vector2i(x, eave), "build_kit", gable, true)
+			continue
+		_stamp(build_kit, Vector2i(x, eave), "build_kit", "roof_eave", true)
+		_stamp(build_kit, Vector2i(x, ridge), "build_kit", "roof_ridge", true)
+	# The chimney is stamped on the ridge row, so its 64px art starts a row
+	# higher: it pierces the roof instead of sitting flush with it, which is
+	# what a stack on the near slope of a roof looks like from this angle.
+	_stamp(build_kit, Vector2i(left + 1, ridge), "build_kit", "chimney_32x64", true)
+	# floor_64x64 is authored but deliberately not stamped: it is an interior
+	# plank floor, and outdoors it read as a tan block floating on grass.
+	# The door is a prop, so a light there is honest: the hearth reads as coming
+	# from inside. Everything else that carries light is a lantern post.
+	light_anchors.append(Grid.feet_px(Vector2i(GATE_X, base)) + Vector2(0, -Grid.TILE))
+	var gate_posts: Array[int] = [GATE_X - 2, GATE_X + 2]
+	for post in gate_posts:
+		var cell := Vector2i(post, FARMSTEAD.end.y - 1)
+		_stamp(build_kit, cell, "build_kit", "lantern_post_32x64", true)
+		# the glass of a 64px post sits 44px above its base, and the light has to
+		# come from the glass, not the middle of the prop
+		light_anchors.append(Grid.feet_px(cell) + Vector2(0, -44))
+	# A bed gets a sign, not a light.
+	_stamp(build_kit, Vector2i(BED_RECTS[0].position.x + 1, BED_RECTS[0].position.y - 1), "build_kit", "sign_post", true)
+
+
+func _author_wilds() -> void:
+	var walls := layer("walls")
+	var monolith := Vector2i(Grid.WORLD_TILES.x - 4, 8)
+	_stamp(walls, monolith, "walls", "monolith_32x64", true)
+	var offsets: Array[Vector2i] = [Vector2i(-3, 3), Vector2i(2, 6), Vector2i(-6, 11)]
+	for offset in offsets:
+		var cell := monolith + offset
+		if Grid.in_world(cell):
+			_stamp(walls, cell, "walls", "stone_small", true)
+	for x in range(28, 44, 2):
+		for y in range(2, 6):
+			if _hash(x, y) % 5 == 0:
+				_stamp(walls, Vector2i(x, y), "walls", "hedge", true)
+
+
+# `cell` is the BASE cell (the one the feet stand on). Art taller or wider than
+# the grid is written from its top-left cell so the bottom edge stays on the base
+# cell, which is what the Y-sort rule depends on.
+func _stamp(tile_map: TileMapLayer, cell: Vector2i, layer_name: String, tile: String, is_solid: bool) -> void:
+	var source := kit.source_id(layer_name, tile)
+	if source < 0:
+		push_warning("no such tile in the manifest: %s/%s" % [layer_name, tile])
+		return
+	var size := kit.art_size(layer_name, tile)
+	var cols: int = maxi(1, int(ceil(float(size.x) / Grid.TILE)))
+	var rows: int = maxi(1, int(ceil(float(size.y) / Grid.TILE)))
+	var origin := cell - Vector2i(0, rows - 1)
+	tile_map.set_cell(origin, source, Vector2i.ZERO)
+	if not is_solid:
+		return
+	for dy in rows:
+		for dx in cols:
+			_mark_solid(origin + Vector2i(dx, dy))
+
+
+func _mark_solid(cell: Vector2i) -> void:
+	if Grid.in_world(cell):
+		solid[Grid.index(cell)] = 1
+
+
+func _layer_config(name: String) -> Dictionary:
+	for config in kit.manifest["layers"]:
+		if String(config["name"]) == name:
+			return config
+	return {}
+
+
+func _names_starting_with(layer_name: String, prefix: String) -> Array[String]:
+	var out: Array[String] = []
+	for tile_value in _layer_config(layer_name).get("tiles", []):
+		if String(tile_value).begins_with(prefix):
+			out.append(String(tile_value))
+	return out
+
+
+func _hash(x: int, y: int) -> int:
+	# Deterministic: the world has to look identical on every run, or a screenshot
+	# diff can never tell a real change from a re-roll.
+	var h: int = x * 73856011 + y * 19349663
+	h ^= h >> 13
+	h ^= h >> 7
+	return h & 0x7fffffff

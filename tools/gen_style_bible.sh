@@ -1,0 +1,733 @@
+#!/usr/bin/env bash
+# ---------------------------------------------------------------------------
+# Style bible + grid-exact placeholder assets for the cozy/eldritch farm ARPG
+# Locked rules: 32px tile grid, 96px actor cell (3 tiles tall), 960x540 base.
+#
+# This script lives in the project (it is code: it is the only reproducible
+# source of the art); its output deliberately does NOT. It writes to a scratch
+# folder, and tools/sync_assets.sh copies the result into assets/. Never author
+# generated art inside the tree.
+#
+# Palette discipline: every colour here comes from P, so a time of day is a
+# palette index shift and not a re-colour. A tile that reads wrong is a
+# wrong *ramp choice*, and that is what gets fixed here, not the code.
+# ---------------------------------------------------------------------------
+set -uo pipefail
+
+SB=${1:-/tmp/opencode/eldritch-farm-style-bible}
+T=32
+CELL=96
+BW=960
+BH=540
+
+rm -rf "$SB"
+mkdir -p "$SB"/{palette,tiles,props,crops,characters,mood,fx}
+
+# ---------- master palette: 32 colours, ramped so day/night is a shift, not a redraw ----------
+P=(
+  "ink|#0d0f12" "night_base|#1b1f27" "parchment|#e9e2cf"
+  "grass_shadow|#222c21" "grass_dark|#33452f" "grass_mid|#4a6340" "grass_light|#6b8450" "grass_high|#8fa35c" "leaf_fresh|#7fbf7a"
+  "timber_shadow|#241812" "timber_dark|#3c281c" "timber_mid|#5b3c26" "timber_light|#855a39" "worked_wood|#a8794c" "lit_plank|#c9a06b"
+  "water_deep|#142430" "water_mid|#1f3d4d" "water_mid2|#2f6076" "water_shallow|#4d93a6" "water_sparkle|#93d0d6"
+  "stone_shadow|#2a2e37" "stone_mid|#474d59" "stone_light|#6e7686" "chisel_hi|#a7b0bf"
+  "lantern_amber|#ffb459" "hearth_orange|#f4793c" "harvest_gold|#e9c155" "rust_red|#c14e46"
+  "bio_teal|#67dfc0" "witch_violet|#8365c4" "bone|#d7cdb4" "dusk_violet|#4a3550"
+)
+
+get() {
+  local key="$1" entry
+  for entry in "${P[@]}"; do
+    if [[ "${entry%%|*}" == "$key" ]]; then
+      printf '%s\n' "${entry##*|}"
+      return 0
+    fi
+  done
+  printf '#888888\n'
+}
+
+idx=0
+for entry in "${P[@]}"; do
+  name="${entry%%|*}"
+  hex="${entry##*|}"
+  sw=$(printf '%02d' "$idx")
+  magick -size 40x40 "xc:$hex" -fill "#e9e2cf" -gravity South -pointsize 7 -annotate +0+2 "$name" "$SB/palette/swatch_$sw.png"
+  printf '%s  # %s\n' "$hex" "$name" >> "$SB/palette/palette.hex.txt"
+  printf 'COLOR %d %d %d "%s"\n' "0x${hex:1:2}" "0x${hex:3:2}" "0x${hex:5:2}" "$name" >> "$SB/palette/palette.gpl"
+  printf '    "%s": "%s",\n' "$name" "$hex" >> "$SB/palette/palette.json.part"
+  idx=$((idx + 1))
+done
+
+magick "$SB"/palette/swatch_*.png +append "$SB/palette/master_palette_1280x40.png"
+{
+  printf '{\n  "tile_size": %d,\n  "actor_cell": %d,\n  "base_viewport": [%d, %d],\n  "colors": {\n' "$T" "$CELL" "$BW" "$BH"
+  sed '$ s/,$//' "$SB/palette/palette.json.part"
+  printf '  }\n}\n'
+} > "$SB/palette/palette.json"
+rm -f "$SB"/palette/swatch_*.png "$SB"/palette/palette.json.part
+
+# ---------- deterministic helpers (one IM call per tile, seeded by $RANDOM) ----------
+speckle() {
+  local f="$1" n="$2" c1="$3" c2="$4" c3="$5"
+  local -a args=() k x y c
+  for k in $(seq 1 "$n"); do
+    x=$((RANDOM % T))
+    y=$((RANDOM % T))
+    case $((RANDOM % 4)) in
+      0) c="$c1" ;;
+      1) c="$c2" ;;
+      2) c="$c3" ;;
+      *) c="$c1" ;;
+    esac
+    args+=( -fill "$c" -draw "point $x,$y" )
+  done
+  # array keeps each -draw value as one argument; word-splitting broke the old string
+  magick "$f" "${args[@]}" "$f"
+}
+
+newtile() {
+  magick -size "${T}x${T}" "xc:$1" "$SB/tiles/$2.png"
+}
+
+# ---------- ground: three grass variants so the tiling never reads as a repeat ----------
+for v in 0 1 2; do
+  case $v in
+    0) base=$(get grass_mid); dens=40 ;;
+    1) base=$(get grass_dark); dens=70 ;;
+    2) base=$(get grass_mid); dens=110 ;;
+  esac
+  newtile "$base" "grass_$v"
+  speckle "$SB/tiles/grass_$v.png" "$dens" "$(get grass_shadow)" "$(get grass_high)" "$(get leaf_fresh)"
+  magick "$SB/tiles/grass_$v.png" -stroke "$(get grass_shadow)" -strokewidth 1 \
+    -draw "line 0,31 31,31" -draw "line 31,0 31,31" -stroke none \
+    "$SB/tiles/grass_$v.png"
+done
+
+# Tilled soil: stay inside the mid timber ramp. The first pass alternated
+# timber_shadow/timber_dark, which is near-black on near-black: at tile size the
+# beds read as stripes, not furrows. Furrows go 3px deep with a 1px ridge
+# highlight, so the pattern is legible without a contrast cliff.
+newtile "$(get timber_mid)" soil_tilled
+magick "$SB/tiles/soil_tilled.png" -fill "$(get timber_dark)" \
+  -draw "rectangle 0,4 31,6 rectangle 0,12 31,14 rectangle 0,20 31,22 rectangle 0,28 31,30" \
+  -fill "$(get timber_light)" \
+  -draw "rectangle 0,3 31,3 rectangle 0,11 31,11 rectangle 0,19 31,19 rectangle 0,27 31,27" \
+  "$SB/tiles/soil_tilled.png"
+speckle "$SB/tiles/soil_tilled.png" 16 "$(get timber_dark)" "$(get timber_light)" "$(get stone_shadow)"
+
+# A second furrow phase. Tiling one soil tile across a 6x3 bed makes the furrows
+# line up into six unbroken lines, which is what made the beds read as hard
+# rectangles of striped carpet. The first attempt offset the furrows, and that
+# showed up as steps at every tile seam - the bed read as stacked planks. Same
+# furrow heights in both phases so a furrow is one straight line, and this phase
+# breaks the line open in a few places instead: soil clumps where the shadow
+# stops, which is what a harrowed row actually looks like.
+newtile "$(get timber_mid)" soil_tilled_2
+magick "$SB/tiles/soil_tilled_2.png" -fill "$(get timber_dark)" \
+  -draw "rectangle 0,4 31,6 rectangle 0,12 31,14 rectangle 0,20 31,22 rectangle 0,28 31,30" \
+  -fill "$(get timber_light)" \
+  -draw "rectangle 0,3 31,3 rectangle 0,11 31,11 rectangle 0,19 31,19 rectangle 0,27 31,27" \
+  -fill "$(get timber_mid)" \
+  -draw "rectangle 6,3 11,6 rectangle 21,11 25,14 rectangle 2,19 6,22 rectangle 14,27 19,30" \
+  -fill "$(get timber_dark)" \
+  -draw "point 8,5 point 23,13 point 4,21 point 16,29" \
+  "$SB/tiles/soil_tilled_2.png"
+speckle "$SB/tiles/soil_tilled_2.png" 22 "$(get timber_shadow)" "$(get timber_light)" "$(get stone_mid)"
+magick "$SB/tiles/soil_tilled_2.png" -fill "$(get stone_light)" \
+  -draw "point 9,8 point 24,17 point 12,25" "$SB/tiles/soil_tilled_2.png"
+
+# Cobbles nearly touch: the first pass drew four 15px stones with grass showing
+# between them, so a lane read as polka dots instead of a walked surface. Grout
+# is the tile's own dark stone, and the stones fill the tile edge to edge, so
+# neighbours read as one continuous cobbled lane.
+newtile "$(get stone_shadow)" path_stone
+for y in 0 8 16 24; do
+  for x in 0 8 16 24; do
+    magick "$SB/tiles/path_stone.png" -fill "$(get stone_mid)" \
+      -draw "roundrectangle $((x + 1)),$((y + 1)),$((x + 7)),$((y + 7)),2,2" \
+      "$SB/tiles/path_stone.png"
+  done
+done
+magick "$SB/tiles/path_stone.png" \
+  -fill "$(get stone_light)" \
+  -draw "rectangle 2,2 4,3 rectangle 10,2 12,3 rectangle 18,2 20,3 rectangle 26,2 28,3 rectangle 2,10 4,11 rectangle 18,10 20,11 rectangle 2,18 4,19 rectangle 10,18 12,19 rectangle 26,18 28,19 rectangle 10,26 12,27 rectangle 18,26 20,27" \
+  -fill "$(get chisel_hi)" -draw "point 3,2 point 19,10 point 11,26" \
+  "$SB/tiles/path_stone.png"
+
+# Deep water: no filled band. The first pass laid water_mid2 across the lower
+# third of a water_deep base, which tiled as a hard dark step. A mid base with
+# stroked wave lines keeps the whole tile inside the water ramp and still reads
+# as moving water.
+newtile "$(get water_mid)" water_deep
+magick "$SB/tiles/water_deep.png" \
+  -stroke "$(get water_mid2)" -strokewidth 2 \
+  -draw "polyline 0,7 8,6 16,7 24,6 31,7" -draw "polyline 0,20 8,21 16,20 24,21 31,20" \
+  -stroke "$(get water_shallow)" -strokewidth 1 \
+  -draw "polyline 3,13 11,12 19,13 27,12" -stroke none \
+  "$SB/tiles/water_deep.png"
+speckle "$SB/tiles/water_deep.png" 10 "$(get water_sparkle)" "$(get water_mid2)" "$(get water_shallow)"
+
+# Second water phase. Every pond row stamps the same tile, so two wave lines at
+# fixed y offsets stack up into ruled horizontal bands - the pond read as a
+# lined notepad. Same idea as soil_tilled_2: a second phase with short dashes
+# at other heights breaks the column alignment and the row-to-row echo.
+newtile "$(get water_mid)" water_deep_2
+magick "$SB/tiles/water_deep_2.png" \
+  -stroke "$(get water_mid2)" -strokewidth 2 \
+  -draw "polyline 2,4 8,3 13,4" -draw "polyline 19,17 25,18 31,17" \
+  -stroke "$(get water_shallow)" -strokewidth 1 \
+  -draw "polyline 0,11 5,12 10,11" -draw "polyline 15,26 20,25 26,26" \
+  -draw "polyline 22,7 27,8 31,7" -stroke none \
+  -fill "$(get water_mid2)" -draw "point 12,22 point 28,3" \
+  "$SB/tiles/water_deep_2.png"
+speckle "$SB/tiles/water_deep_2.png" 6 "$(get water_sparkle)" "$(get water_mid2)" "$(get water_shallow)"
+
+# Shore set: the grass half is left transparent so the ground layer under the
+# ring shows through instead of being repainted flat. One base + three
+# rotations cover the edges, one corner covers the diagonals. This is not the
+# 47-tile blob autotile set the manifest asks for; it is the eight names that
+# set will be authored from, and enough to make a rectangular pond close.
+magick -size "${T}x${T}" xc:none \
+  -fill "$(get water_deep)" -draw "rectangle 0,14 31,31" \
+  -fill "$(get water_mid)" -draw "rectangle 0,18 31,31" \
+  -stroke "$(get water_shallow)" -strokewidth 1 -draw "polyline 0,14 6,13 12,15 18,13 24,15 31,14" -stroke none \
+  -fill "$(get water_sparkle)" -draw "point 3,17 point 9,19 point 17,16 point 25,18 point 30,17" \
+  -fill "$(get stone_light)" -draw "point 2,12 point 12,12 point 22,13" \
+  "$SB/tiles/shore_water_s.png"
+# Bank fringe. With only a bright waterline and a transparent land half the pond
+# reads as a hole cut in the field. Ticks are drawn *across* the waterline so
+# the 90-degree rotations keep them across the bank on the side shores too; an
+# upright tuft would end up lying on its side.
+magick "$SB/tiles/shore_water_s.png" \
+  -stroke "$(get grass_shadow)" -strokewidth 1 \
+  -draw "line 0,13 31,13" -draw "line 4,11 4,16" -draw "line 11,12 11,16" \
+  -draw "line 18,10 18,16" -draw "line 26,12 26,16" \
+  -stroke "$(get leaf_fresh)" -strokewidth 1 \
+  -draw "point 4,10" -draw "point 18,9" -draw "point 26,11" \
+  -stroke none \
+  "$SB/tiles/shore_water_s.png"
+for rot in 90 180 270; do
+  case $rot in
+    90) name=shore_water_w ;;
+    180) name=shore_water_n ;;
+    270) name=shore_water_e ;;
+  esac
+  magick "$SB/tiles/shore_water_s.png" -background none -rotate "$rot" "$SB/tiles/${name}.png"
+done
+magick -size "${T}x${T}" xc:none \
+  -fill "$(get water_deep)" -draw "rectangle 12,12 31,31" \
+  -fill "$(get water_mid)" -draw "rectangle 16,16 31,31" \
+  -stroke "$(get water_shallow)" -strokewidth 1 \
+  -draw "polyline 12,12 18,13 24,12 31,13" -draw "polyline 12,12 13,18 12,24 13,31" -stroke none \
+  -fill "$(get water_sparkle)" -draw "point 18,19 point 24,21 point 20,27" \
+  "$SB/tiles/shore_water_se.png"
+# The corner's bank: same ticks, across both land-facing edges of the water block.
+magick "$SB/tiles/shore_water_se.png" \
+  -stroke "$(get grass_shadow)" -strokewidth 1 \
+  -draw "line 12,11 31,11" -draw "line 11,12 11,31" \
+  -draw "line 18,9 18,14" -draw "line 26,10 26,15" \
+  -draw "line 9,18 14,18" -draw "line 10,26 15,26" \
+  -stroke "$(get leaf_fresh)" -strokewidth 1 \
+  -draw "point 18,8" -draw "point 26,9" -draw "point 8,18" -draw "point 9,26" \
+  -stroke none \
+  "$SB/tiles/shore_water_se.png"
+magick "$SB/tiles/shore_water_se.png" -flop "$SB/tiles/shore_water_sw.png"
+magick "$SB/tiles/shore_water_se.png" -flip "$SB/tiles/shore_water_ne.png"
+magick "$SB/tiles/shore_water_se.png" -flop -flip "$SB/tiles/shore_water_nw.png"
+
+# Fence: the first pass drew two 6px posts and one rail per tile, so a fenced
+# paddock read as a scatter of posts. Rails must run the full tile width - the
+# outline is only a fence if the rail is continuous across neighbours. The post
+# sits mid-tile, so a row of them spaces evenly.
+# Second pass: with a 7px mid-post in EVERY tile the run read as a line of gates
+# rather than one fence. A rail-only tile with one slim stake is what reads as a
+# continuous run; the heavy upright belongs only to turns and gate jambs (fence_post
+# is stamped there by GameWorld._author_fences).
+newtile "$(get grass_mid)" fence_segment
+magick "$SB/tiles/fence_segment.png" \
+  -fill "$(get worked_wood)" -draw "rectangle 0,14 31,16 rectangle 0,22 31,24" \
+  -fill "$(get timber_shadow)" -draw "rectangle 0,17 31,17 rectangle 0,25 31,25" \
+  -fill "$(get timber_light)" -draw "rectangle 0,14 31,14 rectangle 0,22 31,22" \
+  -fill "$(get timber_dark)" -draw "rectangle 15,11 17,31" \
+  -fill "$(get timber_mid)" -draw "rectangle 15,12 16,31" \
+  -fill "$(get timber_light)" -draw "rectangle 15,11 16,11" \
+  "$SB/tiles/fence_segment.png"
+
+# Corner and gate posts: a closed outline needs heavier uprights at the turns,
+# or the four corners are the weak point of the whole paddock. The face stays
+# inside the same timber ramp as the rails (only a shade heavier), because a
+# post in the lightest wood colour reads as a gate that has been left open.
+# The post also carries the rails, because it is stamped *in place of* a
+# segment at turns and gate jambs: a rail-less post left a gap in the run at
+# every corner, which read as four fences that had come apart.
+magick -size "${T}x${T}" xc:none \
+  -fill "$(get worked_wood)" -draw "rectangle 0,14 31,16 rectangle 0,22 31,24" \
+  -fill "$(get timber_shadow)" -draw "rectangle 0,17 31,17 rectangle 0,25 31,25" \
+  -fill "$(get timber_light)" -draw "rectangle 0,14 31,14 rectangle 0,22 31,22" \
+  -fill "$(get timber_shadow)" -draw "rectangle 10,4 22,31" \
+  -fill "$(get timber_dark)" -draw "rectangle 11,4 21,31" \
+  -fill "$(get timber_mid)" -draw "rectangle 12,5 19,31" \
+  -fill "$(get timber_light)" -draw "rectangle 11,3 21,4" \
+  -fill "$(get timber_light)" -draw "rectangle 12,6 12,31" \
+  -fill "$(get timber_shadow)" -draw "rectangle 13,20 18,20" \
+  "$SB/tiles/fence_post.png"
+
+# Vertical run: the paddock's left and right sides run away from the camera, so
+# their rails must run top-to-bottom. Reusing the horizontal tile there is what
+# made those two sides read as a fence that has fallen sideways.
+magick -size "${T}x${T}" xc:none \
+  -fill "$(get worked_wood)" -draw "rectangle 11,0 13,31 rectangle 17,0 19,31" \
+  -fill "$(get timber_shadow)" -draw "rectangle 14,0 14,31 rectangle 20,0 20,31" \
+  -fill "$(get timber_light)" -draw "rectangle 11,0 11,31 rectangle 17,0 17,31" \
+  "$SB/tiles/fence_segment_v.png"
+
+# A side run with only two corner posts reads as two wires strung across the
+# paddock, so the vertical counterpart of the heavy upright is its own tile:
+# same rails as fence_segment_v, same upright as fence_post, turned to the
+# column. GameWorld stamps it at an even spacing, like a real fence line.
+magick -size "${T}x${T}" xc:none \
+  -fill "$(get worked_wood)" -draw "rectangle 11,0 13,31 rectangle 17,0 19,31" \
+  -fill "$(get timber_shadow)" -draw "rectangle 14,0 14,31 rectangle 20,0 20,31" \
+  -fill "$(get timber_light)" -draw "rectangle 11,0 11,31 rectangle 17,0 17,31" \
+  -fill "$(get timber_shadow)" -draw "rectangle 10,4 22,31" \
+  -fill "$(get timber_dark)" -draw "rectangle 11,4 21,31" \
+  -fill "$(get timber_mid)" -draw "rectangle 12,5 19,31" \
+  -fill "$(get timber_light)" -draw "rectangle 11,3 21,4" \
+  -fill "$(get timber_light)" -draw "rectangle 12,6 12,31" \
+  "$SB/tiles/fence_post_v.png"
+
+newtile "$(get grass_dark)" hedge
+for x in 0 4 8 12 16 20 24 28; do
+  magick "$SB/tiles/hedge.png" -fill "$(get grass_mid)" \
+    -draw "roundrectangle $x,6,$((x + 6)),30,4,4" "$SB/tiles/hedge.png"
+done
+speckle "$SB/tiles/hedge.png" 30 "$(get grass_shadow)" "$(get grass_high)" "$(get leaf_fresh)"
+magick "$SB/tiles/hedge.png" -fill "$(get rust_red)" -draw "point 7,12 point 19,18 point 26,10" "$SB/tiles/hedge.png"
+
+newtile "$(get grass_mid)" stone_small
+magick "$SB/tiles/stone_small.png" -fill "$(get stone_mid)" -draw "roundrectangle 8,14 24,31,3,3" \
+  -fill "$(get stone_light)" -draw "roundrectangle 10,15 18,22,2,2" "$SB/tiles/stone_small.png"
+
+# eldritch scale cue: taller than the grid, but its feet still sit on the tile
+magick -size "${T}x$((T * 2))" xc:none \
+  -fill "$(get stone_shadow)" -draw "roundrectangle 2,6 30,63,4,4" \
+  -fill "$(get stone_mid)" -draw "roundrectangle 4,4 27,61,4,4" \
+  -fill "$(get stone_light)" -draw "roundrectangle 7,8 16,26,3,3" \
+  -stroke "$(get stone_shadow)" -strokewidth 1 -draw "line 12,30 18,44" -stroke none \
+  -fill "$(get bio_teal)" -draw "point 9,50 point 22,56 point 14,60" \
+  "$SB/tiles/monolith_32x64.png"
+
+# ---------- building kit: ~40 snap-to-grid parts is what makes it feel player-made ----------
+kit() { magick -size "${T}x${T}" xc:none "$SB/props/$1.png"; }
+
+kit wall_straight
+# Plank wall with seams at x=0,8,16,24 so a run of these reads as ONE wall.
+# The first pass had no full-height seam at the tile edge, so the cottage read
+# as separated blocks with a gap between them.
+magick "$SB/props/wall_straight.png" -fill "$(get timber_mid)" -draw "rectangle 0,0 31,31" \
+  -fill "$(get timber_dark)" -draw "rectangle 0,0 0,31 rectangle 8,0 8,31 rectangle 16,0 16,31 rectangle 24,0 24,31" \
+  -fill "$(get worked_wood)" -draw "rectangle 1,0 7,0 rectangle 9,0 15,0 rectangle 17,0 23,0 rectangle 25,0 31,0" \
+  -fill "$(get timber_shadow)" -draw "rectangle 0,30 31,31" "$SB/props/wall_straight.png"
+
+# Quoined corner: same planks, plus a heavy upright at the turn. Authored once
+# and mirrored, so both ends of a wall use the same part.
+magick "$SB/props/wall_straight.png" -fill "$(get timber_mid)" -draw "rectangle 0,0 31,31" \
+  -fill "$(get timber_dark)" -draw "rectangle 8,0 8,31 rectangle 16,0 16,31 rectangle 24,0 24,31" \
+  -fill "$(get worked_wood)" -draw "rectangle 0,0 7,31" \
+  -fill "$(get timber_shadow)" -draw "rectangle 7,0 7,31 rectangle 0,30 31,30" \
+  -fill "$(get timber_light)" -draw "rectangle 0,0 0,31" \
+  "$SB/props/wall_corner_left.png"
+magick "$SB/props/wall_corner_left.png" -flop "$SB/props/wall_corner_right.png"
+
+# Roof, and this is why the house used to read as a roof floating over walls:
+# roof_ridge left its top ten rows transparent and roof_eave was a triangle, so
+# every roof row had holes in it. A roof tile must fill its cell top to bottom;
+# courses and an eave board are what make the mass read as a roof instead of a
+# red rectangle.
+#
+# Second pass: the courses were drawn with a hearth_orange highlight line under
+# every shadow line, which turned the whole roof into bright stripes. Courses
+# are one shadow line only, and the one bright line in the roof is the ridge
+# cap - a single edge, so it reads as light on the top of the roof.
+# The half-tone line is a palette colour (timber_dark), not `-opacity`: this
+# ImageMagick rejects `-opacity` in that position, and because the script runs
+# without `set -e` the failed draw left a fully transparent tile - the roof's
+# top row was missing rather than wrong. The manifest check below now also fails
+# on blank art, so that class of silent failure cannot come back.
+kit roof_ridge
+magick "$SB/props/roof_ridge.png" -fill "$(get rust_red)" -draw "rectangle 0,0 31,31" \
+  -fill "$(get harvest_gold)" -draw "rectangle 0,0 31,0" \
+  -fill "$(get timber_shadow)" -draw "rectangle 0,7 31,7 rectangle 0,15 31,15 rectangle 0,23 31,23" \
+  -fill "$(get timber_dark)" -draw "rectangle 0,8 31,8 rectangle 0,16 31,16 rectangle 0,24 31,24" \
+  "$SB/props/roof_ridge.png"
+
+kit roof_eave
+magick "$SB/props/roof_eave.png" -fill "$(get rust_red)" -draw "rectangle 0,0 31,26" \
+  -fill "$(get timber_shadow)" -draw "rectangle 0,7 31,7 rectangle 0,15 31,15 rectangle 0,23 31,23" \
+  -fill "$(get timber_light)" -draw "rectangle 0,27 31,27" \
+  -fill "$(get timber_dark)" -draw "rectangle 0,28 31,31" \
+  -fill "$(get timber_light)" -draw "rectangle 2,28 5,28 rectangle 10,28 13,28 rectangle 18,28 21,28 rectangle 26,28 29,28" \
+  "$SB/props/roof_eave.png"
+
+# Gable ends are 64px tall, not 32: a roof that spans two rows has a slope that
+# spans two rows. Drawn as one part and mirrored, and GameWorld stamps it from
+# the eave row so its base stays on the eave line like the door and chimney.
+magick -size "${T}x$((T * 2))" xc:none \
+  -fill "$(get rust_red)" -draw "polygon 10,0 31,0 31,63 0,63 0,52 10,41" \
+  -fill "$(get harvest_gold)" -draw "rectangle 10,0 31,0" \
+  -fill "$(get timber_shadow)" -draw "rectangle 10,7 31,7 rectangle 6,15 31,15 rectangle 3,23 31,23 rectangle 0,31 31,31 rectangle 0,39 31,39 rectangle 0,47 31,47 rectangle 0,55 31,55" \
+  -fill "$(get timber_shadow)" -draw "polygon 10,0 12,0 0,52 0,63 0,50" \
+  -fill "$(get timber_light)" -draw "rectangle 0,60 31,60" \
+  -fill "$(get timber_dark)" -draw "rectangle 0,61 31,63" \
+  "$SB/props/roof_gable_left_32x64.png"
+magick "$SB/props/roof_gable_left_32x64.png" -flop "$SB/props/roof_gable_right_32x64.png"
+
+kit sign_post
+magick "$SB/props/sign_post.png" -fill "$(get timber_dark)" -draw "rectangle 14,18 18,31" \
+  -fill "$(get worked_wood)" -draw "roundrectangle 4,6 28,20,3,3" \
+  -fill "$(get parchment)" -draw "rectangle 7,9 25,11 rectangle 7,14 21,15" "$SB/props/sign_post.png"
+
+# Lantern post: the light anchors ride this prop, not a sign. 64px tall on a
+# 32px grid, so GameWorld._stamp() keeps its base on the cell it stands on. The
+# glass is one flat colour; the PointLight2D's own colour is what makes it cast,
+# which keeps night light inside the palette.
+magick -size "${T}x$((T * 2))" xc:none \
+  -fill "$(get timber_dark)" -draw "rectangle 13,18 18,63" \
+  -fill "$(get timber_light)" -draw "rectangle 13,18 13,63" \
+  -fill "$(get timber_shadow)" -draw "rectangle 18,18 18,63 rectangle 11,60 20,63" \
+  -fill "$(get stone_mid)" -draw "rectangle 9,6 22,21" \
+  -fill "$(get lantern_amber)" -draw "rectangle 11,8 20,19" \
+  -fill "$(get hearth_orange)" -draw "rectangle 15,10 16,17" \
+  -fill "$(get timber_shadow)" -draw "polygon 7,6 24,6 15,0" \
+  -fill "$(get bio_teal)" -draw "point 12,58 point 19,61 point 14,55" \
+  "$SB/props/lantern_post_32x64.png"
+
+# Door: a plank door in the same wood as the walls, with a frame, two strap
+# hinges and a stone threshold. The first pass filled it rust_red, so the only
+# thing readable on the front of the house was a red bar. The one warm pixel
+# row along the hinge side is a crack of hearth light; the actual cast light
+# comes from a PointLight2D, not from this.
+magick -size "${T}x$((T * 2))" xc:none \
+  -fill "$(get timber_shadow)" -draw "rectangle 3,0 28,63" \
+  -fill "$(get timber_dark)" -draw "rectangle 5,1 26,61" \
+  -fill "$(get timber_mid)" -draw "rectangle 6,2 25,60" \
+  -fill "$(get timber_shadow)" -draw "rectangle 10,2 10,60 rectangle 15,2 15,60 rectangle 20,2 20,60" \
+  -fill "$(get worked_wood)" -draw "rectangle 6,3 9,3 rectangle 11,3 14,3 rectangle 16,3 19,3 rectangle 21,3 25,3" \
+  -fill "$(get stone_mid)" -draw "rectangle 4,61 27,63" \
+  -fill "$(get stone_light)" -draw "rectangle 5,61 20,61" \
+  -fill "$(get timber_light)" -draw "rectangle 3,0 28,0" \
+  -fill "$(get stone_shadow)" -draw "rectangle 1,62 30,63" \
+  -fill "$(get lantern_amber)" -draw "rectangle 24,8 25,9 rectangle 24,30 25,31 rectangle 24,52 25,53" \
+  "$SB/props/door_32x64.png"
+
+# Chimney: stone stack with a cap and soot at the mouth. The first pass drew it
+# as a wood box with an amber firebox, which read as a lit window sitting on
+# top of the roof. Smoke is a few pale pixels in stone colours, not a new hue.
+magick -size "${T}x$((T * 2))" xc:none \
+  -fill "$(get stone_shadow)" -draw "rectangle 7,3 25,63" \
+  -fill "$(get stone_mid)" -draw "rectangle 8,4 24,61" \
+  -fill "$(get stone_light)" -draw "rectangle 4,0 28,4" \
+  -fill "$(get chisel_hi)" -draw "rectangle 4,0 28,0" \
+  -fill "$(get stone_shadow)" -draw "rectangle 8,12 24,12 rectangle 8,22 24,22 rectangle 8,32 24,32 rectangle 8,42 24,42 rectangle 8,52 24,52" \
+  -fill "$(get timber_shadow)" -draw "rectangle 11,5 21,9" \
+  -fill "$(get stone_mid)" -draw "rectangle 12,6 20,8" \
+  -fill "$(get stone_light)" -draw "point 26,10 point 28,16 point 25,22 point 29,28" \
+  "$SB/props/chimney_32x64.png"
+
+# Interior floor: planks running the long way with seams every 8px, so it agrees
+# with the wall language. Nothing outdoors uses it yet (the cottage has no
+# interior), which is why the layout stopped stamping it: a 64px plank patch on
+# grass reads as a random tan block, not a floor.
+magick -size "$((T * 2))x$((T * 2))" xc:none \
+  -fill "$(get timber_mid)" -draw "rectangle 0,0 63,63" \
+  -fill "$(get timber_shadow)" -draw "rectangle 0,7 63,7 rectangle 0,15 63,15 rectangle 0,23 63,23 rectangle 0,31 63,31 rectangle 0,39 63,39 rectangle 0,47 63,47 rectangle 0,55 63,55 rectangle 0,63 63,63" \
+  -fill "$(get worked_wood)" -draw "rectangle 0,6 63,6 rectangle 0,14 63,14 rectangle 0,22 63,22 rectangle 0,30 63,30 rectangle 0,38 63,38 rectangle 0,46 63,46 rectangle 0,54 63,54" \
+  -fill "$(get timber_dark)" -draw "rectangle 11,0 11,63 rectangle 43,0 43,63" \
+  "$SB/props/floor_64x64.png"
+
+# ---------- crops: 6 growth stages per crop, so the farm reads as time passing ----------
+for crop in wheat tomato gourd; do
+  mkdir -p "$SB/crops/$crop"
+  for stage in 0 1 2 3 4 5; do
+    top=$((44 - stage * 6))
+    magick -size 32x48 xc:none \
+      -stroke "$(get grass_dark)" -strokewidth "$((1 + stage / 3))" -draw "line 16,46 16,$top" -stroke none \
+      -fill "$(get leaf_fresh)" -draw "ellipse 11,$((top + 6)) 5,3 -30,360 ellipse 21,$((top + 9)) 5,3 30,360" \
+      -fill "$(get grass_light)" -draw "point 15,$((top + 2))" \
+      "$SB/crops/$crop/f$stage.png"
+  done
+done
+magick "$SB/crops/wheat/f5.png" -fill "$(get harvest_gold)" -draw "ellipse 16,12 7,9 0,360" \
+  -fill "$(get grass_high)" -draw "ellipse 13,9 3,4 0,360" "$SB/crops/wheat/f5.png"
+magick "$SB/crops/tomato/f5.png" -fill "$(get rust_red)" \
+  -draw "ellipse 12,16 4,4 0,360 ellipse 20,13 4,4 0,360 ellipse 17,20 4,4 0,360" "$SB/crops/tomato/f5.png"
+magick "$SB/crops/gourd/f5.png" -fill "$(get timber_light)" -draw "ellipse 16,40 9,7 0,360" \
+  -fill "$(get grass_dark)" -draw "line 16,33 16,40" "$SB/crops/gourd/f5.png"
+for crop in wheat tomato gourd; do
+  magick "$SB"/crops/"$crop"/f?.png +append "$SB/crops/${crop}_6stage_192x48.png"
+  rm -rf "$SB/crops/$crop"
+done
+
+# ---------- actor: 4 facing rows x 6 walk frames, one shared 96px cell ----------
+# The facing rows are the point of this pass. One right-facing row plus flip_h
+# cannot say which way the player is walking, and the 2.5D read only works if
+# the body agrees with the sort order. The sheet name is read back from the
+# real file, and the manifest interpolates the same variables, so the geometry
+# claim cannot drift from the pixels.
+FRAMES=6
+ROWS=(down up right left)
+# Six hand positions, stepped: the code picks a frame, it never interpolates one.
+STRIDE=(0 4 7 4 0 -4) # leg split, px
+BOB=(0 -1 -2 -1 0 -1) # the body drops through the contact frames
+
+C_ink=$(get ink)
+C_body=$(get timber_mid)
+C_body_dark=$(get timber_dark)
+C_body_light=$(get worked_wood)
+C_skin=$(get bone)
+C_apron=$(get parchment)
+C_lamp=$(get lantern_amber)
+
+figure() { # $1 row, $2 frame. "left" is mirrored from "right": a flip is a
+  # transform, and mirroring twice (art and code) is what makes a walk cycle
+  # look wrong, so only the art is allowed to mirror.
+  local row="$1" f="$2" out bob stride
+  out="$SB/characters/${row}_f${f}.png"
+  bob=${BOB[f]}
+  stride=${STRIDE[f]}
+  local -a a=( -size "${CELL}x${CELL}" xc:none )
+  # the shadow stays pinned at the baseline while the body bobs over it
+  a+=( -fill "$C_ink" -draw "rectangle 24,94 72,95" )
+  case "$row" in
+    down | up)
+      a+=( -fill "$C_body_dark" -draw "rectangle $((36 - stride)),74 $((44 - stride)),94 rectangle $((52 + stride)),74 $((60 + stride)),94" )
+      a+=( -fill "$C_body" -draw "roundrectangle 32,$((28 + bob)) 64,74 6,6" )
+      a+=( -fill "$C_body_dark" -draw "roundrectangle 34,$((30 + bob)) 62,$((42 + bob)) 5,5" )
+      a+=( -fill "$C_skin" -draw "ellipse 48,$((20 + bob)) 11,12 0,360" )
+      ;;
+    right)
+      a+=( -fill "$C_body_dark" -draw "rectangle $((44 - stride)),74 $((52 - stride)),94 rectangle $((48 + stride)),74 $((56 + stride)),94" )
+      a+=( -fill "$C_body" -draw "roundrectangle 36,$((28 + bob)) 60,74 6,6" )
+      a+=( -fill "$C_skin" -draw "ellipse 50,$((20 + bob)) 10,12 0,360" )
+      ;;
+  esac
+  case "$row" in
+    down)
+      a+=( -fill "$C_apron" -draw "rectangle 40,$((40 + bob)) 56,$((64 + bob))" ) # bib: the front
+      a+=( -fill "$C_ink" -draw "roundrectangle 38,$((9 + bob)) 58,$((18 + bob)) 5,5" )
+      a+=( -fill "$C_apron" -draw "rectangle 42,$((19 + bob)) 45,$((22 + bob)) rectangle 51,$((19 + bob)) 54,$((22 + bob))" )
+      ;;
+    up)
+      a+=( -fill "$C_ink" -draw "roundrectangle 37,$((8 + bob)) 59,$((30 + bob)) 8,8" ) # hood: the back
+      a+=( -fill "$C_apron" -draw "rectangle 41,$((40 + bob)) 45,$((62 + bob)) rectangle 51,$((40 + bob)) 55,$((62 + bob))" )
+      ;;
+    right)
+      a+=( -fill "$C_ink" -draw "roundrectangle 40,$((9 + bob)) 60,$((22 + bob)) 6,6" )
+      a+=( -fill "$C_apron" -draw "rectangle 54,$((19 + bob)) 57,$((22 + bob))" ) # one eye, in profile
+      ;;
+  esac
+  case "$row" in
+    down | up)
+      a+=( -fill "$C_body_light" -draw "rectangle 62,$((34 + bob)) 66,$((52 + bob))" )
+      a+=( -fill "$C_lamp" -draw "roundrectangle 60,$((50 + bob)) 72,$((64 + bob)) 3,3" )
+      ;;
+    right)
+      a+=( -fill "$C_body_light" -draw "rectangle 56,$((34 + bob)) 60,$((52 + bob))" )
+      a+=( -fill "$C_lamp" -draw "roundrectangle 58,$((48 + bob)) 70,$((62 + bob)) 3,3" )
+      ;;
+  esac
+  magick "${a[@]}" "$out"
+}
+
+for row in down up right; do
+  for f in $(seq 0 $((FRAMES - 1))); do figure "$row" "$f"; done
+  magick "$SB"/characters/${row}_f?.png +append "$SB/characters/row_${row}.png"
+  rm -f "$SB"/characters/"${row}"_f?.png
+done
+magick "$SB/characters/row_right.png" -flop "$SB/characters/row_left.png"
+magick "$SB"/characters/row_down.png "$SB"/characters/row_up.png \
+  "$SB"/characters/row_right.png "$SB"/characters/row_left.png -append \
+  "$SB/characters/_rows.png"
+read -r SW SH < <(magick identify -format "%w %h" "$SB/characters/_rows.png")
+mv "$SB/characters/_rows.png" "$SB/characters/walk_${FRAMES}f_${SW}x${SH}.png"
+rm -f "$SB"/characters/row_*.png
+
+# ---------- packed sheets (montage guarantees grid-exact packing) ----------
+if command -v montage >/dev/null 2>&1; then
+# Sheets are named from their REAL output geometry, so the importer can trust
+# the filename as a geometry assertion instead of a hope.
+montage_geom() { # $1 out-prefix, $2 columns, rest = inputs
+  local out="$SB/_montage.png" prefix="$1" cols="$2" cw ch wh
+  shift 2
+  # The cell is the largest input, named explicitly: with only an offset
+  # montage picks its own cell size and a 12-part kit came out 160x160, which
+  # is not a grid and cannot be read against the 32px rules. Naming the cell
+  # never shrinks a 64px prop and never stretches a 32px tile, and gravity
+  # south keeps the baselines of the tall parts on one line, which is how they
+  # get reviewed.
+  cw=$(identify -format "%w\n" "$@" | sort -n | tail -1)
+  ch=$(identify -format "%h\n" "$@" | sort -n | tail -1)
+  montage -tile "${cols}x" -geometry "${cw}x${ch}+0+0" -gravity south \
+    -background none "$@" "$out"
+  wh=$(magick identify -format "%wx%h" "$out")
+  mv "$out" "${prefix}_${wh}.png"
+}
+
+# 7 columns: the sheet lists exactly the tiles the manifest declares, and a
+# multiple of the column count means the contact sheet has no ragged last row.
+montage_geom "$SB/tiles/tiles_sheet" 7 \
+    "$SB/tiles/grass_0.png" "$SB/tiles/grass_1.png" "$SB/tiles/grass_2.png" "$SB/tiles/soil_tilled.png" \
+    "$SB/tiles/soil_tilled_2.png" "$SB/tiles/path_stone.png" "$SB/tiles/water_deep.png" \
+    "$SB/tiles/water_deep_2.png" "$SB/tiles/shore_water_n.png" "$SB/tiles/shore_water_s.png" "$SB/tiles/shore_water_e.png" \
+    "$SB/tiles/shore_water_w.png" "$SB/tiles/shore_water_ne.png" "$SB/tiles/shore_water_nw.png" \
+    "$SB/tiles/shore_water_se.png" "$SB/tiles/shore_water_sw.png" \
+    "$SB/tiles/fence_segment.png" "$SB/tiles/fence_segment_v.png" "$SB/tiles/fence_post.png" \
+    "$SB/tiles/fence_post_v.png" "$SB/tiles/hedge.png" "$SB/tiles/stone_small.png" "$SB/tiles/monolith_32x64.png"
+montage_geom "$SB/props/build_kit_sheet" 4 \
+    "$SB/props/wall_straight.png" "$SB/props/wall_corner_left.png" "$SB/props/wall_corner_right.png" \
+    "$SB/props/roof_ridge.png" "$SB/props/roof_eave.png" "$SB/props/sign_post.png" \
+    "$SB/props/roof_gable_left_32x64.png" "$SB/props/roof_gable_right_32x64.png" \
+    "$SB/props/door_32x64.png" "$SB/props/chimney_32x64.png" "$SB/props/lantern_post_32x64.png" \
+    "$SB/props/floor_64x64.png"
+else
+  # no montage: a single row is less convenient to review, but it is still
+  # grid-exact, and both paths name the sheet from the geometry that came out.
+  montage_geom() { # $1 out-prefix, $2 columns (ignored), rest = inputs
+    local out="$SB/_montage.png" prefix="$1" wh
+    shift 2
+    magick "$@" +append "$out"
+    wh=$(magick identify -format "%wx%h" "$out")
+    mv "$out" "${prefix}_${wh}.png"
+  }
+fi
+
+# ---------- night test: the SAME tiles, palette shift + light pool. No redraw. ----------
+# tile one grass variant into a full viewport, then grade it: proves night needs no redraw
+mkdir -p "$SB/mood/_build"
+cp "$SB/tiles/grass_2.png" "$SB/mood/_build/row.png"
+for n in $(seq 2 30); do
+  magick "$SB/mood/_build/row.png" "$SB/tiles/grass_2.png" +append "$SB/mood/_build/r2.png"
+  mv "$SB/mood/_build/r2.png" "$SB/mood/_build/row.png"
+done
+cp "$SB/mood/_build/row.png" "$SB/mood/_build/field.png"
+for n in $(seq 2 17); do
+  magick "$SB/mood/_build/field.png" "$SB/mood/_build/row.png" -append "$SB/mood/_build/f2.png"
+  mv "$SB/mood/_build/f2.png" "$SB/mood/_build/field.png"
+done
+# 17 * 32 = 544, so the 540-high viewport deliberately does not tile-align
+magick "$SB/mood/_build/field.png" -crop "${BW}x${BH}+0+0" +repage \
+  -modulate 100,55 -fill "$(get dusk_violet)" -colorize 38 -brightness-contrast -8,4 \
+  "$SB/mood/night_variant_${BW}x${BH}.png"
+rm -rf "$SB/mood/_build"
+
+# ---------- fx: one radial glow, reused by every PointLight2D in the pool ----------
+# A light texture is a mask, so it is authored in greyscale; the colour comes
+# from PointLight2D.color, which keeps night light on-palette.
+mkdir -p "$SB/fx"
+magick -size 128x128 -colorspace Gray \
+  \( -size 128x128 radial-gradient:white-black \) -alpha off \
+  "$SB/fx/light_glow_128x128.png"
+
+# ---------- import manifest: drives the TileMapLayer setup in code ----------
+# The colour table is embedded from the same P array the art is drawn with, so
+# game code reads names ("lantern_amber"), never hex literals, and the table
+# cannot drift from the palette it was drawn in.
+colors_json=""
+for entry in "${P[@]}"; do
+  colors_json+="\"${entry%%|*}\": \"${entry##*|}\", "
+done
+colors_json="{ ${colors_json%, } }"
+row_json=""
+for row in "${ROWS[@]}"; do
+  row_json+="\"${row}\", "
+done
+row_json="[ ${row_json%, } ]"
+cat > "$SB/manifest.json" <<JSON
+{
+  "grid": { "tile_size": $T, "actor_cell": $CELL, "base_viewport": [${BW}, ${BH}] },
+  "colors": ${colors_json},
+  "layers": [
+    { "name": "ground",      "dir": "tiles", "tiles": ["grass_0","grass_1","grass_2","soil_tilled","soil_tilled_2","path_stone"] },
+    { "name": "water",       "dir": "tiles", "tiles": ["water_deep","water_deep_2","shore_water_n","shore_water_s","shore_water_e","shore_water_w","shore_water_ne","shore_water_nw","shore_water_se","shore_water_sw"],
+      "shore_suffix": "which side of the tile the water is on",
+     "variant_note": "water_deep and water_deep_2 are picked per cell by hash so the wave lines stop lining up into ruled rows",
+      "note": "the 47-tile blob autotile set is still not authored; these eight edge/corner names close a rectangular pond by neighbour test, each carries a bank fringe on its land side" },
+    { "name": "walls",       "dir": "tiles", "tiles": ["fence_segment","fence_segment_v","fence_post","fence_post_v","hedge","stone_small","monolith_32x64"],
+      "y_sort": true, "sort_y": "sprite bottom edge",
+      "note": "fence_segment carries horizontal rails (a run along the row), fence_segment_v vertical rails (a run down a column), fence_post/fence_post_v the heavy upright for a row run and a column run; every post tile carries its own rails, so the outline stays continuous through turns, gate jambs and posts" },
+    { "name": "build_kit",   "dir": "props", "tiles": ["wall_straight","wall_corner_left","wall_corner_right","roof_ridge","roof_eave","roof_gable_left_32x64","roof_gable_right_32x64","sign_post","lantern_post_32x64","door_32x64","chimney_32x64","floor_64x64"],
+      "y_sort": true, "snap_to_grid": true,
+      "note": "floor_64x64 is an interior plank floor: authored for the interior pass, not stamped outdoors" },
+    { "name": "crops",       "dir": "crops", "sets": ["wheat_6stage_192x48","tomato_6stage_192x48","gourd_6stage_192x48"],
+      "frames": 6, "frame_px": [32, 48], "frame": "growth_stage 0..5",
+      "note": "rendered as pooled Sprite2D plants, not tilemap cells, so growth frames and Y-sort stay exact" }
+  ],
+  "characters": [
+    { "name": "walk_${FRAMES}f_${SW}x${SH}", "dir": "characters", "frames": ${FRAMES}, "rows": ${#ROWS[@]},
+      "row_dir": ${row_json}, "frame_px": [${CELL}, ${CELL}], "frame": "walk 0..5, one row per facing",
+      "row_note": "row index comes from row_dir order; code maps a movement direction to a name, never to a number",
+      "note": "left is mirrored from right in the art only, so the code never flips twice" }
+  ],
+  "light": { "texture": "light_glow_128x128", "tint": "lantern_amber" },
+  "fx": [ "light_glow_128x128" ]
+}
+JSON
+
+echo "=== files ==="
+find "$SB" -type f | sort
+# The manifest is code, so the generator's own output has to satisfy it before
+# anything downstream does: every name it lists must exist, and a filename that
+# claims a size must match the pixels. This is the same assertion asset_kit.gd
+# makes at load time; failing here means the failure is not paid at runtime.
+echo "=== manifest vs files ==="
+python3 - "$SB/manifest.json" <<'PY'
+import json, os, re, subprocess, sys
+
+root = os.path.dirname(sys.argv[1])
+manifest = json.load(open(sys.argv[1]))
+bad = []
+
+def check(sub, name):
+    path = os.path.join(root, sub, name + ".png")
+    if not os.path.exists(path):
+        bad.append("missing file: %s/%s" % (sub, name))
+        return None
+    out = subprocess.run(["magick", "identify", "-format", "%w %h %[mean]", path],
+                        capture_output=True, text=True)
+    width, height, mean = (v for v in out.stdout.split())
+    width, height = int(width), int(height)
+    if float(mean) <= 0.0:
+        # Existence is not enough: the script runs without `set -e`, so a rejected
+        # magick flag leaves the freshly made transparent canvas behind, and a
+        # declared tile that draws nothing would otherwise surface as a hole in
+        # the render instead of a failed generator.
+        bad.append("blank art: %s/%s" % (sub, name))
+    claim = re.search(r"_(\d+)x(\d+)$", name)
+    if claim and (int(claim.group(1)) != width or int(claim.group(2)) != height):
+        bad.append("name lies: %s claims %sx%s, is %dx%d" % (name, claim.group(1), claim.group(2), width, height))
+    return width, height
+
+for layer in manifest["layers"]:
+    for tile in layer.get("tiles", []):
+        check(layer["dir"], tile)
+    for sheet in layer.get("sets", []):
+        size = check(layer["dir"], sheet)
+        if size:
+            fw, fh = layer["frame_px"]
+            if size[0] != layer["frames"] * fw or size[1] != fh:
+                bad.append("crop sheet frame math: %s" % sheet)
+for character in manifest["characters"]:
+    size = check(character["dir"], character["name"])
+    if size:
+        fw, fh = character["frame_px"]
+        if size[0] != character["frames"] * fw or size[1] != character["rows"] * fh:
+            bad.append("character sheet frame math: %s" % character["name"])
+for name in manifest["fx"]:
+    check("fx", name)
+
+if bad:
+    print("\n".join(bad))
+    sys.exit(1)
+print("manifest names match every file")
+PY
+echo "=== palette colours: $(wc -l < "$SB/palette/palette.hex.txt") ==="
+

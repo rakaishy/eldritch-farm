@@ -1,0 +1,12 @@
+# Godot 4 editor and cache state
+.godot/
+
+# Screenshot captures from tools/run.sh --capture
+shots/
+
+# Legacy 1.x resource metadata, if any tool ever writes it
+*.import
+*.user
+
+# Note: `*.uid` sidecars are deliberately NOT ignored. Godot 4 uses them to keep
+# `res://` references stable when files move, so they belong in history.

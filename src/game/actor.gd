@@ -1,0 +1,140 @@
+class_name Actor
+extends Sprite2D
+## Kinematic grid mover: no physics body, no RigidBody, no CharacterBody. The
+## node position IS the feet, which makes it the collision point and the Y-sort
+## key at the same time - that single point is what holds the 2.5D read together.
+
+const SPEED := 210.0                   # px/s, always delta-scaled
+const ANIM_FPS := 8.0                # stepped pixel timing, never interpolated
+const FEET_HALF := Vector2(11, 5)    # the collision box, under the sprite mass
+
+var world: GameWorld = null
+var _anim_time := 0.0
+var _row_for: Dictionary = {} # facing name -> row index, from the manifest
+var _dir_row := 0
+var _frames := 1
+
+
+func configure(world_ref: GameWorld, sheet: Texture2D, frames: int, frame_px: Vector2i, row_dir: Array[String]) -> void:
+	world = world_ref
+	assert(sheet != null, "actor sheet missing")
+	assert(frames > 1 and frame_px.x > 0 and frame_px.y > 0, "actor frames/frame_px must be real")
+	texture = sheet
+	_frames = frames
+	hframes = frames
+	vframes = maxi(1, int(sheet.get_height() / frame_px.y))
+	for index in row_dir.size():
+		_row_for[row_dir[index]] = index
+	assert(vframes >= _row_for.size(), "walk sheet has fewer rows than row_dir claims")
+	# the cell is drawn centred on the node; lifting it by half a frame puts
+	# the sprite's feet exactly on position, which the Y-sort then reads.
+	offset = Vector2(0, -frame_px.y * 0.5)
+	position = Grid.feet_px(Vector2i(24, 26))
+
+
+func cell() -> Vector2i:
+	return Grid.px_cell(position)
+
+
+func _physics_process(delta: float) -> void:
+	var wanted := _read_input()
+	if wanted.length_squared() <= 0.0:
+		_anim_time = 0.0
+		frame = _dir_row * hframes
+		return
+	_face(wanted)
+	_walk(wanted * SPEED * delta)
+	_advance_anim(delta)
+
+
+func _face(wanted: Vector2) -> void:
+	var facing := _facing_name(wanted)
+	if not _row_for.has(facing):
+		# Only a sheet missing this row mirrors its opposite, and only a
+		# horizontal pair mirrors cleanly: four rows means no mirroring at all,
+		# which is why the art pass drew them.
+		var mirrored := _opposite(facing)
+		if not _row_for.has(mirrored):
+			facing = "down" if _row_for.has("down") else _first_row_name()
+		else:
+			facing = mirrored
+			flip_h = true
+	else:
+		flip_h = false
+	_dir_row = int(_row_for.get(facing, 0))
+
+
+func _facing_name(wanted: Vector2) -> String:
+	# The oblique read has four directions, so a pressed diagonal resolves to the
+	# axis that moved further, and the row name comes from the manifest's row_dir.
+	var vertical := "down" if wanted.y > 0.0 else "up"
+	var horizontal := "right" if wanted.x > 0.0 else "left"
+	var candidates: Array[String] = [vertical, horizontal]
+	if absf(wanted.x) > absf(wanted.y):
+		candidates = [horizontal, vertical]
+	for name in candidates:
+		if _row_for.has(name):
+			return name
+	return candidates[0]
+
+
+func _opposite(facing: String) -> String:
+	match facing:
+		"down":
+			return "up"
+		"up":
+			return "down"
+		"left":
+			return "right"
+		"right":
+			return "left"
+	return facing
+
+
+func _first_row_name() -> String:
+	if _row_for.is_empty():
+		return "down"
+	return String(_row_for.keys()[0])
+
+
+func _walk(step: Vector2) -> void:
+	# axis-separated so brushing a wall never kills forward motion. At 60 fps a
+	# 210 px/s step is 3.5px, well under half a tile, so no swept test is needed.
+	if _feet_clear(position + Vector2(step.x, 0.0)):
+		position.x += step.x
+	if _feet_clear(Vector2(position.x, position.y) + Vector2(0.0, step.y)):
+		position.y += step.y
+	position.x = clampf(position.x, Grid.TILE, (Grid.WORLD_TILES.x - 1) * Grid.TILE)
+	position.y = clampf(position.y, Grid.TILE, Grid.WORLD_TILES.y * Grid.TILE)
+
+
+func _feet_clear(px: Vector2) -> bool:
+	return _open(px + Vector2(-FEET_HALF.x, FEET_HALF.y)) \
+		and _open(px + Vector2(FEET_HALF.x, FEET_HALF.y)) \
+		and _open(px + Vector2(-FEET_HALF.x, 0.0)) \
+		and _open(px + Vector2(FEET_HALF.x, 0.0))
+
+
+func _open(px: Vector2) -> bool:
+	return world.open(Grid.px_cell(px))
+
+
+func _advance_anim(delta: float) -> void:
+	_anim_time += delta
+	var step: int = int(_anim_time * ANIM_FPS) % _frames
+	frame = _dir_row * hframes + step
+
+
+func _read_input() -> Vector2:
+	# Raw keys on purpose: the Input Map is project settings, and inventing
+	# actions here would leave the shipped build with keys nobody bound.
+	var direction := Vector2.ZERO
+	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+		direction.x += 1.0
+	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
+		direction.x -= 1.0
+	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
+		direction.y += 1.0
+	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
+		direction.y -= 1.0
+	return direction if direction == Vector2.ZERO else direction.normalized()

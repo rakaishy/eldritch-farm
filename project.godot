@@ -1,0 +1,31 @@
+; Engine configuration file.
+; It's best edited using the editor UI and not directly,
+; since the parameters that go here are not all obvious.
+;
+; Format:
+;   [section] ; section goes between []
+;   param=value ; assign values to parameters
+
+config_version=5
+
+[application]
+
+config/name="Eldritch Farm"
+config/description="A 2.5D cozy/eldritch farming and building action RPG."
+run/main_scene="res://src/main.tscn"
+config/features=PackedStringArray("4.7")
+
+[display]
+
+window/stretch/scale_mode="integer"
+window/size=960
+,540window/stretch/mode="canvas"
+
+[physics]
+
+common/allow_sleep=true
+
+[rendering]
+
+textures/canvas_textures/default_texture_filter=0
+anti_aliasing/quality_msaa=0

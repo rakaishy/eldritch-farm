@@ -1,0 +1,28 @@
+{
+  "grid": { "tile_size": 32, "actor_cell": 96, "base_viewport": [960, 540] },
+  "colors": { "ink": "#0d0f12", "night_base": "#1b1f27", "parchment": "#e9e2cf", "grass_shadow": "#222c21", "grass_dark": "#33452f", "grass_mid": "#4a6340", "grass_light": "#6b8450", "grass_high": "#8fa35c", "leaf_fresh": "#7fbf7a", "timber_shadow": "#241812", "timber_dark": "#3c281c", "timber_mid": "#5b3c26", "timber_light": "#855a39", "worked_wood": "#a8794c", "lit_plank": "#c9a06b", "water_deep": "#142430", "water_mid": "#1f3d4d", "water_mid2": "#2f6076", "water_shallow": "#4d93a6", "water_sparkle": "#93d0d6", "stone_shadow": "#2a2e37", "stone_mid": "#474d59", "stone_light": "#6e7686", "chisel_hi": "#a7b0bf", "lantern_amber": "#ffb459", "hearth_orange": "#f4793c", "harvest_gold": "#e9c155", "rust_red": "#c14e46", "bio_teal": "#67dfc0", "witch_violet": "#8365c4", "bone": "#d7cdb4", "dusk_violet": "#4a3550" },
+  "layers": [
+    { "name": "ground",      "dir": "tiles", "tiles": ["grass_0","grass_1","grass_2","soil_tilled","soil_tilled_2","path_stone"] },
+    { "name": "water",       "dir": "tiles", "tiles": ["water_deep","water_deep_2","shore_water_n","shore_water_s","shore_water_e","shore_water_w","shore_water_ne","shore_water_nw","shore_water_se","shore_water_sw"],
+      "shore_suffix": "which side of the tile the water is on",
+     "variant_note": "water_deep and water_deep_2 are picked per cell by hash so the wave lines stop lining up into ruled rows",
+      "note": "the 47-tile blob autotile set is still not authored; these eight edge/corner names close a rectangular pond by neighbour test, each carries a bank fringe on its land side" },
+    { "name": "walls",       "dir": "tiles", "tiles": ["fence_segment","fence_segment_v","fence_post","fence_post_v","hedge","stone_small","monolith_32x64"],
+      "y_sort": true, "sort_y": "sprite bottom edge",
+      "note": "fence_segment carries horizontal rails (a run along the row), fence_segment_v vertical rails (a run down a column), fence_post/fence_post_v the heavy upright for a row run and a column run; every post tile carries its own rails, so the outline stays continuous through turns, gate jambs and posts" },
+    { "name": "build_kit",   "dir": "props", "tiles": ["wall_straight","wall_corner_left","wall_corner_right","roof_ridge","roof_eave","roof_gable_left_32x64","roof_gable_right_32x64","sign_post","lantern_post_32x64","door_32x64","chimney_32x64","floor_64x64"],
+      "y_sort": true, "snap_to_grid": true,
+      "note": "floor_64x64 is an interior plank floor: authored for the interior pass, not stamped outdoors" },
+    { "name": "crops",       "dir": "crops", "sets": ["wheat_6stage_192x48","tomato_6stage_192x48","gourd_6stage_192x48"],
+      "frames": 6, "frame_px": [32, 48], "frame": "growth_stage 0..5",
+      "note": "rendered as pooled Sprite2D plants, not tilemap cells, so growth frames and Y-sort stay exact" }
+  ],
+  "characters": [
+    { "name": "walk_6f_576x384", "dir": "characters", "frames": 6, "rows": 4,
+      "row_dir": [ "down", "up", "right", "left" ], "frame_px": [96, 96], "frame": "walk 0..5, one row per facing",
+      "row_note": "row index comes from row_dir order; code maps a movement direction to a name, never to a number",
+      "note": "left is mirrored from right in the art only, so the code never flips twice" }
+  ],
+  "light": { "texture": "light_glow_128x128", "tint": "lantern_amber" },
+  "fx": [ "light_glow_128x128" ]
+}

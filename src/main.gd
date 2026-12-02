@@ -1,0 +1,135 @@
+extends Node2D
+## Entry point. Wiring only: kit -> manifest-driven layers -> farmstead grid ->
+## actors, crops, day/night, dev HUD. Behaviour lives under `src/game/`.
+
+var kit: AssetKit
+var world: GameWorld
+var actor: Actor
+var field: CropField
+var cycle: DayNight
+var hud: HUD
+
+var _bench_frames := 0
+var _bench_limit := 0
+var _bench_started_msec := 0
+
+
+func _ready() -> void:
+	kit = AssetKit.new()
+	kit.build()
+
+	world = GameWorld.new()
+	add_child(world)
+	world.build(kit)
+
+	# One Y-sorted container for everything with feet, drawn above the tile layers.
+	# Only this node has y_sort_enabled; sorting the whole scene is what makes
+	# sprites in the grass pop through walls.
+	var stage := Node2D.new()
+	stage.name = "Stage"
+	stage.y_sort_enabled = true
+	add_child(stage)
+
+	field = CropField.new()
+	field.name = "Crops"
+	stage.add_child(field)
+	field.build(kit, world.beds)
+
+	actor = Actor.new()
+	actor.name = "Player"
+	stage.add_child(actor)
+	actor.configure(world, kit.actor_sheet, kit.actor_frames, kit.actor_frame_px, kit.actor_row_dir)
+
+	var camera := Camera2D.new()
+	camera.limit_left = 0
+	camera.limit_top = 0
+	camera.limit_right = Grid.WORLD_TILES.x * Grid.TILE
+	camera.limit_bottom = Grid.WORLD_TILES.y * Grid.TILE
+	camera.position = actor.position
+	actor.add_child(camera)
+
+	cycle = DayNight.new()
+	add_child(cycle)
+	cycle.build(kit, world.light_anchors)
+	# Art review needs to see the same frame at day and at night without waiting
+	# through a 150 s cycle.
+	if not _arg_value("phase").is_empty():
+		cycle.phase = clampf(float(_arg_value("phase")), 0.0, 1.0)
+
+	hud = HUD.new()
+	hud.position = Vector2(8, 6)
+	add_child(hud)
+	hud.setup(cycle, actor, field)
+
+	_bench_limit = int(_arg_value("bench"))
+	if not _arg_value("capture").is_empty() or not _arg_value("stem").is_empty():
+		add_screenshot_tool()
+
+
+func _process(_delta: float) -> void:
+	cycle.focus = actor.position
+	if _bench_limit <= 0:
+		return
+	_bench_frames += 1
+	if _bench_frames == 1:
+		_bench_started_msec = Time.get_ticks_msec()
+	if _bench_frames < _bench_limit:
+		return
+	# Headless self-check: proves the layers built, the pool culled, and the
+	# entity counts are what the world actually authored. `loop_ms` is the average
+	# wall-clock cost per frame measured here, not a GPU frame time: the headless
+	# driver skips compositing, so read it as the budget the game logic and
+	# submission get, and take the real frame budget from a windowed run.
+	# `Engine.get_frames_per_second()` reports a misleading 1.0 here.
+	var elapsed := Time.get_ticks_msec() - _bench_started_msec
+	print("BENCH frames=%d loop_ms=%.2f plants=%d lights_lit=%d pool=%d layer_cells=%d" % [
+		_bench_frames,
+		float(elapsed) / maxf(1.0, float(_bench_frames - 1)),
+		field.plant_count(),
+		cycle.lit_count,
+		cycle.pool_size(),
+		world.layer("ground").get_used_cells().size(), # no *_count() in 4.7
+	])
+	get_tree().quit()
+
+
+func add_screenshot_tool() -> void:
+	var script: Resource = load("res://src/tools/screenshot_tool.gd")
+	if script == null:
+		push_warning("screenshot: script missing")
+		return
+	var tool := Node2D.new()
+	tool.set_script(script)
+	tool.name = "ScreenshotTool"
+	# Set the exports before `add_child`: adding it to the tree runs `_ready()`,
+	# which frees the node when it has nothing to capture.
+	var tool_frames: Array[int] = []
+	var requested := _arg_value("at")
+	if requested.is_empty():
+		# Default: one image a second and a half in, once the camera has settled.
+		tool_frames = [90]
+	else:
+		for value in requested.split(","):
+			tool_frames.append(int(value))
+	tool.set("at_frame", tool_frames)
+	var paths: Array[String] = []
+	for value in _arg_value("capture").split(",", false):
+		paths.append(value)
+	# `String.split()` returns a PackedStringArray, which will not satisfy an
+	# `Array[String]` export, so the list is rebuilt with the right element type.
+	tool.set("out_paths", paths)
+	if not _arg_value("stem").is_empty():
+		tool.set("stem", _arg_value("stem"))
+	add_child(tool)
+
+
+func _arg_value(key: String) -> String:
+	# Accepts both spellings: `bench=120` before `--`, or after it in the user
+	# arguments that tools/run.sh appends.
+	for argument in OS.get_cmdline_args():
+		if argument.begins_with(key + "="):
+			return argument.trim_prefix(key + "=")
+	for argument in OS.get_cmdline_user_args():
+		if argument.begins_with(key + "="):
+			return argument.trim_prefix(key + "=")
+	return ""

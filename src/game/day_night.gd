@@ -1,0 +1,85 @@
+class_name DayNight
+extends Node2D
+## Time of day is a grade plus a pool of lights: zero re-authored art, and the
+## 32-colour master palette is untouched. `mood/night_variant_960x540.png` is the
+## same proof offline - one tiled day asset, graded, nothing redrawn.
+##
+## Deliberately NOT a per-pixel palette-LUT shader: a nearest-of-32 search is
+## 518k pixels x 32 samples per frame, which does not fit a 16.6ms budget. If
+## colour fidelity ever demands it, measure first, then adopt.
+
+const CYCLE_SECONDS := 150.0 # one day, placeholder pacing
+const MAX_LIGHTS := 24
+const VIEW_MARGIN := 64.0
+
+# Grades reference palette names, never invented colours. Night keeps hue
+# (dusk_violet/night_base lean) instead of collapsing to grey.
+const GRADE_DAY := Color(1.00, 1.00, 1.00)
+const GRADE_DUSK := Color(0.86, 0.72, 0.92)
+const GRADE_NIGHT := Color(0.30, 0.33, 0.45)
+const GRADE_DAWN := Color(0.74, 0.66, 0.80)
+
+var kit: AssetKit
+var focus := Vector2.ZERO
+var phase := 0.55 # 0..1 through the day; start at dusk, the look under test
+var lit_count := 0
+
+var _modulate: CanvasModulate
+var _lights: Array[PointLight2D] = []
+var _anchors: Array[Vector2] = []
+var _flicker_phase: PackedFloat32Array = PackedFloat32Array()
+
+
+func build(asset_kit: AssetKit, anchors: Array) -> void:
+	kit = asset_kit
+	_modulate = CanvasModulate.new()
+	add_child(_modulate)
+	for anchor_value in anchors:
+		_anchors.append(anchor_value)
+	for index in mini(MAX_LIGHTS, _anchors.size()):
+		var light := PointLight2D.new()
+		light.texture = kit.light_glow
+		light.position = _anchors[index]
+		light.visible = false
+		add_child(light)
+		_lights.append(light)
+		_flicker_phase.append(randf() * TAU * 2.0)
+
+
+func pool_size() -> int:
+	return _lights.size()
+
+
+func _process(delta: float) -> void:
+	phase = fmod(phase + delta / CYCLE_SECONDS, 1.0)
+	_modulate.color = _grade_at(phase)
+	_light_pool()
+
+
+func _light_pool() -> void:
+	# Culling by the camera rectangle is why a 24-light pool is free: only the
+	# lights inside the viewport are ever enabled, and none are allocated here.
+	var half := Vector2(Grid.VIEW) * 0.5 + Vector2(VIEW_MARGIN, VIEW_MARGIN)
+	var view := Rect2(focus - half, half * 2.0)
+	var darkness := clampf((phase - 0.5) / 0.22, 0.0, 1.0)
+	lit_count = 0
+	for index in _lights.size():
+		var on := view.has_point(_anchors[index])
+		_lights[index].visible = on
+		if not on:
+			continue
+		lit_count += 1
+		var pulse := 0.85 + 0.15 * sin(phase * TAU * 12.0 + _flicker_phase[index])
+		_lights[index].energy = lerpf(0.10, 1.45, darkness) * pulse
+
+
+func _grade_at(t: float) -> Color:
+	if t < 0.45:
+		return GRADE_DAY
+	if t < 0.62:
+		return GRADE_DAY.lerp(GRADE_DUSK, (t - 0.45) / 0.17)
+	if t < 0.80:
+		return GRADE_DUSK.lerp(GRADE_NIGHT, (t - 0.62) / 0.18)
+	if t < 0.94:
+		return GRADE_NIGHT
+	return GRADE_NIGHT.lerp(GRADE_DAWN, (t - 0.94) / 0.06)
