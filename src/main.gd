@@ -15,6 +15,14 @@ var _bench_started_msec := 0
 
 
 func _ready() -> void:
+	# Two runs must produce the same pixels, or a screenshot diff can never tell
+	# a real change from a re-roll: the crop growth timers and the lantern flicker
+	# both draw from the global RNG. `seed=` overrides for deliberate variation.
+	var seed_value := _arg_value("seed")
+	var run_seed := 1
+	if not seed_value.is_empty():
+		run_seed = maxi(1, seed_value.to_int())
+	seed(run_seed)
 	kit = AssetKit.new()
 	kit.build()
 
@@ -50,7 +58,7 @@ func _ready() -> void:
 
 	cycle = DayNight.new()
 	add_child(cycle)
-	cycle.build(kit, world.light_anchors)
+	cycle.build(kit, world.light_anchors, world.layer("water"))
 	# Art review needs to see the same frame at day and at night without waiting
 	# through a 150 s cycle.
 	if not _arg_value("phase").is_empty():

@@ -17,7 +17,14 @@ tools/run.sh --play --capture /abs/day.png --at 60 --phase 0.85   # real render
 `--phase 0..1` sets the day/night clock (`DayNight.phase`) so one frame can be
 seen at day and at night without waiting through the 150 s cycle. `--at N` is a
 frame index; captures run under `--fixed-fps 60` so frame N reaches the same
-world state every time and repeated shots are diffable.
+world state every time.
+
+**Runs are seeded.** `_ready()` calls `seed(1)` before anything is built unless
+`seed=N` is passed, because the crop growth timers and the lantern flicker draw
+from the global RNG. Two runs with the same `--at`/`--phase` are therefore
+**byte-identical**, which is what makes `cmp a.png b.png` and
+`magick compare -metric AE` usable as regression tools: AE=0 on a region proves
+a change did not touch it.
 
 This box has `DISPLAY=:0`, so windowed runs and captures work here. A window
 manager may resize the window; the render then letterboxes or crops (a capture
@@ -55,6 +62,9 @@ These all cost a debugging cycle to find. Do not re-guess them.
 - No `PackedBoolArray` (use `PackedByteArray`). `Rect2i`/`Rect2` have neither
   `has()` nor `contains()`; `Rect2.has_point` exists, `Rect2i` bounds are manual.
   `Rect2i` has `position/size/end/get_center` but no `area()`/`as_rect2i()`.
+- `uint64` is **not** a type name in GDScript (`Could not find type "uint64"
+  in the current scope`). The `seed()` builtin takes an `int` variable implicitly,
+  so `var run_seed := 1; seed(run_seed)` compiles and runs.
 - `TileMapLayer.get_used_cells_count()` does not exist; use
   `get_used_cells().size()`. `TileSetAtlasSource` uses `texture_region_size`.
 - `Light2D` is abstract; there is no `OmniLight2D` — use `PointLight2D`/
@@ -205,6 +215,17 @@ submission only.
   bed is only believable when each furrow is one straight line across every tile.
 - The cottage is 3 wall rows + 2 roof rows with gables that carry both roof rows
   and a chimney stamped on the ridge row so its 64px art pierces the roof.
+
+- Day/night is a grade plus a **moonlift on the water layer only**. Multiplying
+  everything by `GRADE_NIGHT` puts `water_mid` and `grass_mid` both near 20/8-bit,
+  so the pond vanished in a night capture. `DayNight.MOONLIFT` (measured: 1.45/1.60/1.95)
+  lifts the water layer against the grade, ramped by the same `darkness` factor
+  the light pool uses, so at day the weight is 0 and `modulate` stays
+  `Color(1,1,1)` — proved by `AE=0` on a pond crop. Raising the lift further
+  makes the pond the brightest mass in the frame and it steals the composition
+  from the lantern pools at the gate.
+- No tile layer, prop or crop is re-authored for a time of day. `modulate` and
+  the light pool are the only night-time knobs.
 
 ## Still open in the placeholder render
 

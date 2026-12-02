@@ -18,6 +18,14 @@ const GRADE_DAY := Color(1.00, 1.00, 1.00)
 const GRADE_DUSK := Color(0.86, 0.72, 0.92)
 const GRADE_NIGHT := Color(0.30, 0.33, 0.45)
 const GRADE_DAWN := Color(0.74, 0.66, 0.80)
+# Water reflects the sky, so a grade alone erases the pond: `water_mid` and
+# `grass_mid` both land on near-black and the field and the water become
+# indistinguishable in a night capture. The water layer is lifted against the
+# grade instead of re-authored - the palette and the tiles stay untouched.
+# Measured in a capture: the lift has to clear the grass (0.30 grade puts both
+# at ~20/8-bit) but stay under the lantern pools, or the pond steals the
+# composition from the hearth.
+const MOONLIFT := Color(1.45, 1.60, 1.95)
 
 var kit: AssetKit
 var focus := Vector2.ZERO
@@ -25,13 +33,15 @@ var phase := 0.55 # 0..1 through the day; start at dusk, the look under test
 var lit_count := 0
 
 var _modulate: CanvasModulate
+var _water: TileMapLayer
 var _lights: Array[PointLight2D] = []
 var _anchors: Array[Vector2] = []
 var _flicker_phase: PackedFloat32Array = PackedFloat32Array()
 
 
-func build(asset_kit: AssetKit, anchors: Array) -> void:
+func build(asset_kit: AssetKit, anchors: Array, water: TileMapLayer) -> void:
 	kit = asset_kit
+	_water = water
 	_modulate = CanvasModulate.new()
 	add_child(_modulate)
 	for anchor_value in anchors:
@@ -52,16 +62,20 @@ func pool_size() -> int:
 
 func _process(delta: float) -> void:
 	phase = fmod(phase + delta / CYCLE_SECONDS, 1.0)
+	var darkness := clampf((phase - 0.5) / 0.22, 0.0, 1.0)
 	_modulate.color = _grade_at(phase)
-	_light_pool()
+	if _water != null:
+		# 1.0 at day, so a day capture is pixel-identical; the pond only lifts as
+		# the night grade comes in.
+		_water.modulate = Color(1.0, 1.0, 1.0).lerp(MOONLIFT, darkness)
+	_light_pool(darkness)
 
 
-func _light_pool() -> void:
+func _light_pool(darkness: float) -> void:
 	# Culling by the camera rectangle is why a 24-light pool is free: only the
 	# lights inside the viewport are ever enabled, and none are allocated here.
 	var half := Vector2(Grid.VIEW) * 0.5 + Vector2(VIEW_MARGIN, VIEW_MARGIN)
 	var view := Rect2(focus - half, half * 2.0)
-	var darkness := clampf((phase - 0.5) / 0.22, 0.0, 1.0)
 	lit_count = 0
 	for index in _lights.size():
 		var on := view.has_point(_anchors[index])
