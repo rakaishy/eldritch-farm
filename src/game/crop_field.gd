@@ -3,78 +3,438 @@ extends Node2D
 ## Growth is data, not separate sprites: one sheet per crop, six stages, stage =
 ## frame index. Plants are pooled Sprite2D with their base on the bed cell, so they
 ## Y-sort with the player instead of floating above a tile layer.
+##
+## The field is a simulation the player tends, and two rules decide whether a plant
+## advances at all: it grows only while its species is awake (day species by day,
+## night species after the grade comes in) and only after it has been watered for
+## that stage. Everything the verbs do is bookkeeping on parallel arrays; no sprite
+## is allocated after the first sow and none is freed, they return to the idle stack.
+##
+## Rules live in the public verbs (`sow`, `water`, `harvest`, `uproot`). The
+## authored beds are planted through `_plant`, which is rule-free on purpose: that
+## field was sown in some past season, and a render captured at night would
+## otherwise be forbidden from showing any crops at all.
 
 const FRAME_PX := Vector2i(32, 48) # matches *_6stage_192x48.png
 const MAX_PLANTS := 320
-const STAGE_SECONDS := 18.0 # placeholder cadence; tune with the balance sheet
+const DROP_MAX := 12 # harvested heads left on the plot for a moment
+const DROP_SECONDS := 2.5 # then the sprite goes back to the pool
+const WATER_HEAD_START := 0.34 # a watered plant starts moving sooner
 
 var kit: AssetKit
 var frames := 6
-var _crop_names: Array[String] = []
+var species: Array[Dictionary] = [] # id, set, phase, stage_seconds, yield
+var cycle: DayNight = null # the clock decides which species is awake
+var basket: Dictionary = {} # item or species name -> count
+
+var _spans: PackedFloat32Array = PackedFloat32Array() # kind -> seconds per stage
+var _night_kind: PackedByteArray = PackedByteArray() # kind -> only grows in the dark
+var _item_frame: Dictionary = {} # item name -> frame in the harvest sheet
+var _items_sheet: Texture2D = null
 var _plants: Array[Sprite2D] = []
+var _idle: Array[Sprite2D] = [] # recycled sprites, hidden, kept out of the arrays
+var _cells: PackedInt32Array = PackedInt32Array() # Grid.index of each plant's cell
 var _stage: PackedInt32Array = PackedInt32Array()
+var _kind: PackedInt32Array = PackedInt32Array()
 var _timers: PackedFloat32Array = PackedFloat32Array()
+var _thirst: PackedByteArray = PackedByteArray() # 1 = this stage still wants water
 var _by_stage: PackedInt32Array = PackedInt32Array()
+var _drops: Array[Sprite2D] = []
+var _drop_life: PackedFloat32Array = PackedFloat32Array()
+var _drop_next := 0
+
+var thirsty_count := 0 # stalled because nobody has watered them
+var asleep_count := 0 # stalled because the sky is wrong for them
 
 
-func build(asset_kit: AssetKit, bed_list: Array) -> void:
+func build(asset_kit: AssetKit, bed_list: Array, clock: DayNight) -> void:
 	kit = asset_kit
-	for config_value in kit.manifest["layers"]:
-		var config: Dictionary = config_value
-		if String(config.get("name", "")) != "crops":
-			continue
-		assert(int(config["frames"]) > 1, "crops need more than one growth stage")
-		assert(int(config["frame_px"][0]) == FRAME_PX.x \
-			and int(config["frame_px"][1]) == FRAME_PX.y, "FRAME_PX disagrees with the manifest")
-		for key in kit.crop_sheets:
-			_crop_names.append(String(key))
+	cycle = clock
+	var crops := _layer_config("crops")
+	assert(not crops.is_empty(), "crops layer missing from the manifest")
+	assert(int(crops["frames"]) > 1, "crops need more than one growth stage")
+	assert(int(crops["frame_px"][0]) == FRAME_PX.x
+		and int(crops["frame_px"][1]) == FRAME_PX.y, "FRAME_PX disagrees with the manifest")
+	# The species table drives everything, not the sheet dictionary: the harvest
+	# layer's items sheet would otherwise be read here as a sixth crop with three
+	# frames of 32px art and no growth cycle.
+	for entry in Array(crops.get("species", [])):
+		var spec: Dictionary = entry
+		assert(kit.crop_sheets.has(String(spec["set"])),
+			"species names a sheet the manifest does not build: " + String(spec["id"]))
+		assert(float(spec["stage_seconds"]) > 0.0, "stage_seconds must be positive")
+		assert(not Array(spec["yield"]).is_empty(),
+			"species cannot be harvested with an empty yield list: " + String(spec["id"]))
+		# The day trio shares one 18s cadence on purpose: those are the numbers
+		# the placeholder field was captured with, so a beds capture still diffs to
+		# zero against the previous run. Per-crop timings are a later tuning pass.
+		_spans.append(float(spec["stage_seconds"]))
+		_night_kind.append(1 if String(spec["phase"]) == "night" else 0)
+		species.append(spec)
+	assert(not species.is_empty(), "no species in the crops layer")
+	assert(_spans.size() == species.size() and _night_kind.size() == species.size(),
+		"species tables out of step")
 	_by_stage.resize(frames)
+	_build_items()
 	for bed in bed_list:
-		var crop_index: int = _crop_names.find(String(bed["crop"]))
-		if crop_index < 0:
+		var kind: int = _kind_by_sheet(String(bed["crop"]))
+		if kind < 0:
 			continue
 		for cell in Grid.cells(bed["rect"]):
-			_plant(cell, crop_index)
+			# The authored field is already under cultivation: its plants arrive
+			# watered, on staggered timers, so the beds look mid-season on frame
+			# one. A plant the player sows has to be watered first.
+			_plant(cell, kind, true)
+	_build_drops()
+
+
+func species_count() -> int:
+	return species.size()
+
+
+func species_id(index: int) -> String:
+	if index < 0 or index >= species.size():
+		return "<none>"
+	return String(species[index]["id"])
+
+
+func species_phase(index: int) -> String:
+	if index < 0 or index >= species.size():
+		return ""
+	return String(species[index]["phase"])
+
+
+func is_night_kind(index: int) -> bool:
+	if index < 0 or index >= _night_kind.size():
+		return false
+	return _night_kind[index] == 1
+
+
+func basket_count() -> int:
+	# The basket is a bag of names; the HUD only needs to know how many things
+	# are in it, and a count is cheaper than handing out the Dictionary.
+	var total := 0
+	for key in basket:
+		total += int(basket[key])
+	return total
+
+
+func _basket_note(name: String) -> void:
+	# The basket is the record that a harvest happened; the names come from the
+	# manifest's yield list, never from anything the verb invents.
+	basket[name] = int(basket.get(name, 0)) + 1
+
+
+func has_item(name: String) -> bool:
+	# The basket and the self-check both need to know that a yield name the
+	# manifest mentions really has art behind it.
+	return _item_frame.has(name)
 
 
 func plant_count() -> int:
-	return _plants.size()
+	return _stage.size()
 
 
 func stage_counts() -> PackedInt32Array:
 	return _by_stage
 
 
-func _plant(cell: Vector2i, crop_index: int) -> void:
+func index_at(cell: Vector2i) -> int:
+	var wanted := Grid.index(cell)
+	for index in _cells.size():
+		if _cells[index] == wanted:
+			return index
+	return -1
+
+
+func can_sow(kind: int) -> bool:
+	# The rule FarmWork enforces when the player presses the key, exposed so the
+	# refusal can name the reason and the HUD can list which seeds are legal right
+	# now. The authored field bypasses this because it was planted in the past.
+	if kind < 0 or kind >= species.size():
+		return false
+	return is_night_kind(kind) == cycle.is_dark()
+
+
+func sow(cell: Vector2i, kind: int) -> bool:
+	if not can_sow(kind) or index_at(cell) >= 0:
+		return false
+	return _plant(cell, kind, false)
+
+
+func water(index: int) -> bool:
+	if not _alive(index) or not awake(index) or ripe(index):
+		return false
+	_thirst[index] = 0
+	# Crediting the timer is what makes watering read as work instead of a toll
+	# gate: the stage still needs its full span, it just starts closer.
+	var span := _spans[_kind[index]]
+	_timers[index] = minf(_timers[index] + span * WATER_HEAD_START, span - 0.5)
+	return true
+
+
+func harvest(index: int) -> Dictionary:
+	# Returns what came up in the hand, or an empty Dictionary when there was
+	# nothing to take. The caller never guesses the yield: the manifest says.
+	if not ripe(index) or not awake(index):
+		return {}
+	var kind: int = _kind[index]
+	var cell := Grid.cell_from_index(_cells[index])
+	var taken := _take_yield(kind, cell)
+	_basket_note(String(taken["name"]))
+	_drop(taken, cell)
+	_remove(index)
+	return taken
+
+
+func uproot(index: int) -> bool:
+	if not _alive(index):
+		return false
+	_remove(index)
+	return true
+
+
+func ripe(index: int) -> bool:
+	return _alive(index) and _stage[index] >= frames - 1
+
+
+func needs_water(index: int) -> bool:
+	return _alive(index) and _thirst[index] != 0 and _stage[index] < frames - 1
+
+
+func awake(index: int) -> bool:
+	if not _alive(index):
+		return false
+	# One threshold for the whole game: DayNight.is_dark(), derived from the same
+	# number the lantern pool ramps by, so "when does a night crop grow" and
+	# "when does a lantern come on" cannot disagree.
+	return is_night_kind(_kind[index]) == cycle.is_dark()
+
+
+func stage_of(index: int) -> int:
+	return _stage[index] if _alive(index) else -1
+
+
+func kind_of(index: int) -> int:
+	return _kind[index] if _alive(index) else -1
+
+
+# A record index is valid only below the plant count; every predicate in this
+# file answers that first so a verb aimed at nothing returns false instead of
+# reading past the end of a parallel array.
+func _alive(index: int) -> bool:
+	return index >= 0 and index < _stage.size()
+
+
+func force_ripe(index: int) -> void:
+	# Self-check only: walk a plant to harvest-ready without waiting out five
+	# stages. The bookkeeping that could drift (_by_stage, the sprite frame) is
+	# done here exactly as the growth loop does it.
+	if not _alive(index) or _stage[index] >= frames - 1:
+		return
+	_by_stage[_stage[index]] -= 1
+	_stage[index] = frames - 1
+	_thirst[index] = 0
+	_by_stage[frames - 1] += 1
+	_plants[index].frame = frames - 1
+
+
+func _plant(cell: Vector2i, kind: int, pre_watered: bool) -> bool:
 	if _plants.size() >= MAX_PLANTS:
 		push_warning("plant pool exhausted; density needs a bigger pool")
-		return
-	var sprite := Sprite2D.new()
-	sprite.texture = kit.crop_sheets[_crop_names[crop_index]]
+		return false
+	var sprite := _take_sprite()
+	if sprite.get_parent() == null:
+		# A recycled sprite is still a child of this node, hidden: re-parenting
+		# it would be an ERROR in the log, and the pool exists precisely so that
+		# no node work happens after the first sows.
+		add_child(sprite)
+	sprite.texture = kit.crop_sheets[String(species[kind]["set"])]
 	sprite.hframes = frames
 	sprite.vframes = 1
 	# 48px art with its base at the art's bottom edge: half a frame up lands that
-	# edge on the cell floor, which is also the sort key.
+	# edge on the cell floor, which is also the Y-sort key.
 	sprite.offset = Vector2(0, -FRAME_PX.y * 0.5)
 	sprite.position = Grid.feet_px(cell)
-	add_child(sprite)
+	sprite.rotation = 0.0
+	sprite.modulate = Color(1, 1, 1)
+	sprite.visible = true
 	_plants.append(sprite)
+	_cells.append(Grid.index(cell))
 	_stage.append(0)
-	# staggered start times: a field that germinates in lockstep looks mechanical.
-	_timers.append(randf() * STAGE_SECONDS)
+	_kind.append(kind)
+	# staggered start times: a field that germinates in lockstep looks mechanical
+	_timers.append(0.0 if not pre_watered else randf() * _spans[kind])
+	_thirst.append(0 if pre_watered else 1)
 	_by_stage[0] += 1
+	return true
+
+
+func _take_sprite() -> Sprite2D:
+	# Recycling instead of allocating: the pool is a stack of hidden sprites, so
+	# the only allocations are the first few sows of a session.
+	if _idle.is_empty():
+		return Sprite2D.new()
+	return _idle.pop_back()
+
+
+func _remove(index: int) -> void:
+	if not _alive(index):
+		return
+	_by_stage[_stage[index]] -= 1
+	var sprite: Sprite2D = _plants[index]
+	sprite.visible = false
+	_idle.append(sprite)
+	# Swapping the last record into the removed slot keeps every parallel array
+	# consistent in one step; record order is invisible here because each one
+	# carries its own cell. `Packed*Array` has no `pop_back()` in this build, so
+	# the trim after the copy is `remove_at(last)`.
+	var last := _stage.size() - 1
+	if index != last:
+		_cells[index] = _cells[last]
+		_stage[index] = _stage[last]
+		_kind[index] = _kind[last]
+		_timers[index] = _timers[last]
+		_thirst[index] = _thirst[last]
+	_plants[index] = _plants[last]
+	_plants.remove_at(last)
+	_cells.remove_at(last)
+	_stage.remove_at(last)
+	_kind.remove_at(last)
+	_timers.remove_at(last)
+	_thirst.remove_at(last)
+
+
+func _take_yield(kind: int, cell: Vector2i) -> Dictionary:
+	var options: Array = Array(species[kind]["yield"])
+	# A whole plot of one night crop comes up holding a mix, chosen by the cell
+	# so the same plot always gives the same thing and a screenshot diff still
+	# means what it says.
+	var pick := String(options[_hash(cell.x, cell.y) % options.size()])
+	if pick == "self":
+		# A day crop yields itself: no extra art, the head that was cut.
+		return {"self": true, "sheet": String(species[kind]["set"]),
+			"frame": frames - 1, "name": species_id(kind)}
+	return {"self": false, "sheet": "", "frame": int(_item_frame.get(pick, 0)), "name": pick}
+
+
+func _build_items() -> void:
+	var harvest := _layer_config("harvest")
+	assert(not harvest.is_empty(), "the manifest declares no harvest items layer")
+	var names: Array = Array(harvest["items"])
+	var sets: Array = Array(harvest["sets"])
+	assert(sets.size() == 1, "the harvest layer needs exactly one items sheet")
+	assert(kit.crop_sheets.has(String(sets[0])), "items sheet missing: " + String(sets[0]))
+	_items_sheet = kit.crop_sheets[String(sets[0])]
+	assert(_items_sheet.get_width() == int(harvest["frames"]) * int(harvest["frame_px"][0]),
+		"items sheet geometry disagrees with the manifest")
+	for index in names.size():
+		_item_frame[String(names[index])] = index
+	# A yield name with no frame is a manifest that disagrees with itself, and
+	# that has to fail here rather than put an invisible object in the basket.
+	for entry in species:
+		for option in Array(entry["yield"]):
+			if String(option) == "self":
+				continue
+			assert(_item_frame.has(String(option)),
+				"species yield names an item the harvest layer does not have: "
+				+ String(option))
+
+
+func _build_drops() -> void:
+	# The cut head lying on the plot is the feedback that a harvest happened. Pooled
+	# sprites with a timer, never a node created mid-run.
+	for index in DROP_MAX:
+		var sprite := Sprite2D.new()
+		sprite.visible = false
+		add_child(sprite)
+		_drops.append(sprite)
+		_drop_life.append(0.0)
+
+
+func _drop(taken: Dictionary, cell: Vector2i) -> void:
+	if _drops.is_empty():
+		return
+	var index := _drop_next
+	_drop_next = (_drop_next + 1) % _drops.size()
+	var sprite: Sprite2D = _drops[index]
+	if bool(taken["self"]):
+		sprite.texture = kit.crop_sheets[String(taken["sheet"])]
+		sprite.hframes = frames
+		sprite.vframes = 1
+		sprite.frame = int(taken["frame"])
+		# laid down, not standing: a cut head lies on the ground it came from
+		sprite.rotation = PI * 0.5
+	else:
+		sprite.texture = _items_sheet
+		sprite.hframes = _item_frame.size()
+		sprite.vframes = 1
+		sprite.frame = int(taken["frame"])
+		sprite.rotation = 0.0
+	# On the cell the plant stood on, so it shares that sort line.
+	sprite.position = Grid.feet_px(cell) - Vector2(0, 6)
+	sprite.modulate = Color(1, 1, 1)
+	sprite.visible = true
+	_drop_life[index] = DROP_SECONDS
 
 
 func _process(delta: float) -> void:
+	thirsty_count = 0
+	asleep_count = 0
+	var night := cycle.is_dark()
 	for index in _stage.size():
 		var stage: int = _stage[index]
 		if stage >= frames - 1:
-			continue # harvest-ready until picked; picking is not implemented yet
+			continue # harvest-ready until picked
+		var kind: int = _kind[index]
+		# A day crop is asleep after dark and a night crop in the daylight; either
+		# way the timer does not move, so a plant keeps the stage it reached
+		# instead of quietly growing through the wrong sky.
+		if is_night_kind(kind) != night:
+			asleep_count += 1
+			continue
+		if _thirst[index] != 0:
+			thirsty_count += 1
+			continue
 		_timers[index] += delta
-		if _timers[index] < STAGE_SECONDS:
+		var span := _spans[kind]
+		if _timers[index] < span:
 			continue
 		_timers[index] = 0.0
 		_stage[index] = stage + 1
 		_by_stage[stage] -= 1
 		_by_stage[stage + 1] += 1
 		_plants[index].frame = stage + 1
+		# the next stage wants a watering again; a ripe plant does not
+		_thirst[index] = 1 if stage + 1 < frames - 1 else 0
+	for index in _drop_life.size():
+		if _drop_life[index] <= 0.0:
+			continue
+		_drop_life[index] -= delta
+		# fades out instead of blinking off, so the eye reads it as something
+		# that was left there rather than a glitch at the moment of cutting
+		var fade := clampf(_drop_life[index] / (DROP_SECONDS * 0.4), 0.0, 1.0)
+		_drops[index].modulate.a = fade
+		if _drop_life[index] <= 0.0:
+			_drops[index].visible = false
+
+
+func _hash(x: int, y: int) -> int:
+	var h: int = x * 73856011 + y * 19349663
+	h ^= h >> 13
+	h ^= h >> 7
+	return h & 0x7fffffff
+
+
+func _layer_config(name: String) -> Dictionary:
+	for config in kit.manifest["layers"]:
+		if String(config["name"]) == name:
+			return config
+	return {}
+
+
+func _kind_by_sheet(set_name: String) -> int:
+	for index in species.size():
+		if String(species[index]["set"]) == set_name:
+			return index
+	return -1

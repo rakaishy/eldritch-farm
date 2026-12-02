@@ -7,6 +7,7 @@ var world: GameWorld
 var actor: Actor
 var field: CropField
 var cycle: DayNight
+var work: FarmWork
 var hud: HUD
 
 var _bench_frames := 0
@@ -38,15 +39,35 @@ func _ready() -> void:
 	stage.y_sort_enabled = true
 	add_child(stage)
 
+	# The clock comes before the field: which species may grow, be sown or reaped
+	# is answered from `darkness`, so the field has to be able to see it.
+	cycle = DayNight.new()
+	add_child(cycle)
+	cycle.build(kit, world.light_anchors, world.layer("water"))
+	# Art review needs to see the same frame at day and at night without waiting
+	# through a 150 s cycle.
+	if not _arg_value("phase").is_empty():
+		cycle.phase = clampf(float(_arg_value("phase")), 0.0, 1.0)
+
 	field = CropField.new()
 	field.name = "Crops"
 	stage.add_child(field)
-	field.build(kit, world.beds)
+	field.build(kit, world.beds, cycle)
 
 	actor = Actor.new()
 	actor.name = "Player"
 	stage.add_child(actor)
 	actor.configure(world, kit.actor_sheet, kit.actor_frames, kit.actor_frame_px, kit.actor_row_dir)
+	# Art review needs to see the verbs: a headless run has no keyboard, so a
+	# capture can be told where to stand and which way to look. `place=` is
+	# grid cells, `facing=` takes a row name from the manifest.
+	var place := _arg_value("place")
+	if not place.is_empty():
+		var parts: PackedStringArray = place.split(",")
+		assert(parts.size() == 2, "place= expects x,y")
+		actor.position = Grid.feet_px(Vector2i(int(parts[0]), int(parts[1])))
+	if not _arg_value("facing").is_empty():
+		actor.facing_name = _arg_value("facing")
 
 	var camera := Camera2D.new()
 	camera.limit_left = 0
@@ -56,18 +77,16 @@ func _ready() -> void:
 	camera.position = actor.position
 	actor.add_child(camera)
 
-	cycle = DayNight.new()
-	add_child(cycle)
-	cycle.build(kit, world.light_anchors, world.layer("water"))
-	# Art review needs to see the same frame at day and at night without waiting
-	# through a 150 s cycle.
-	if not _arg_value("phase").is_empty():
-		cycle.phase = clampf(float(_arg_value("phase")), 0.0, 1.0)
+	# The player's hands: what a key press does to the ground in front of them.
+	work = FarmWork.new()
+	work.name = "FarmWork"
+	add_child(work)
+	work.build(kit, world, actor, field, cycle)
 
 	hud = HUD.new()
 	hud.position = Vector2(8, 6)
 	add_child(hud)
-	hud.setup(cycle, actor, field)
+	hud.setup(cycle, actor, field, work)
 
 	_bench_limit = int(_arg_value("bench"))
 	if not _arg_value("capture").is_empty() or not _arg_value("stem").is_empty():
@@ -90,14 +109,26 @@ func _process(_delta: float) -> void:
 	# submission get, and take the real frame budget from a windowed run.
 	# `Engine.get_frames_per_second()` reports a misleading 1.0 here.
 	var elapsed := Time.get_ticks_msec() - _bench_started_msec
-	print("BENCH frames=%d loop_ms=%.2f plants=%d lights_lit=%d pool=%d layer_cells=%d" % [
+	print("BENCH frames=%d loop_ms=%.2f plants=%d lights_lit=%d pool=%d layer_cells=%d flask=%d basket=%d dry=%d asleep=%d" % [
 		_bench_frames,
 		float(elapsed) / maxf(1.0, float(_bench_frames - 1)),
 		field.plant_count(),
 		cycle.lit_count,
 		cycle.pool_size(),
 		world.layer("ground").get_used_cells().size(), # no *_count() in 4.7
+		work.flask,
+		field.basket_count(),
+		field.thirsty_count,
+		field.asleep_count,
 	])
+	# The day/night rules are the part of this pass no screenshot can show, so
+	# they are asserted on the live nodes as part of the gate. A failure prints
+	# an `ERROR:` line, which is what the gate already treats as a broken run.
+	var failures := work.self_test()
+	if failures.is_empty():
+		print("TEST sown watered reaped uprooted ok")
+	else:
+		print("ERROR: farm self-test failed: " + " | ".join(failures))
 	get_tree().quit()
 
 

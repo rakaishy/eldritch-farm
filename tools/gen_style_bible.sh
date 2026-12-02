@@ -462,10 +462,68 @@ magick "$SB/crops/tomato/f5.png" -fill "$(get rust_red)" \
   -draw "ellipse 12,16 4,4 0,360 ellipse 20,13 4,4 0,360 ellipse 17,20 4,4 0,360" "$SB/crops/tomato/f5.png"
 magick "$SB/crops/gourd/f5.png" -fill "$(get timber_light)" -draw "ellipse 16,40 9,7 0,360" \
   -fill "$(get grass_dark)" -draw "line 16,33 16,40" "$SB/crops/gourd/f5.png"
-for crop in wheat tomato gourd; do
+# Lovecraftian night species. The brief is wrongness, not cuteness: a pale
+# mineral stem, an odd number of petals around a glowing throat, a stalk made
+# of vertebrae with an eyeless socket on top. They are drawn in the bone/parchment
+# half of the palette so the day/night grade turns them up instead of hiding them.
+for crop in moonlily bone_stalk; do
+  mkdir -p "$SB/crops/$crop"
+  for stage in 0 1 2 3 4 5; do
+    top=$((44 - stage * 6))
+    magick -size 32x48 xc:none \
+      -stroke "$(get stone_mid)" -strokewidth "$((1 + stage / 3))" -draw "line 16,46 16,$top" -stroke none \
+      -fill "$(get bone)" -draw "ellipse 16,$((top + 2)) $((2 + stage)), $((2 + stage / 2)) 0,360" \
+      -fill "$(get parchment)" -draw "point 14,$((top + 1)) point 18,$((top + 3))" \
+      -fill "$(get night_base)" -draw "point 15,$((top + 2)) point 17,$((top + 2))" \
+      "$SB/crops/$crop/f$stage.png"
+  done
+done
+# moonlily at full growth: seven petals (odd on purpose) around a bio-teal throat.
+magick "$SB/crops/moonlily/f5.png" \
+  -fill "$(get bone)" -draw "ellipse 16,10 6,6 0,360" \
+  -stroke "$(get bone)" -strokewidth 2 \
+  -draw "line 16,4 16,1" -draw "line 22,7 25,4" -draw "line 10,7 7,4" \
+  -draw "line 24,13 28,12" -draw "line 8,13 4,12" -draw "line 20,15 23,18" \
+  -draw "line 12,15 9,18" -stroke none \
+  -fill "$(get bio_teal)" -draw "ellipse 16,10 3,3 0,360" \
+  -fill "$(get parchment)" -draw "point 15,9 point 17,11" \
+  "$SB/crops/moonlily/f5.png"
+# bone_stalk at full growth: stacked vertebrae and an eyeless socket. It is a
+# spine, not a flower, and that is the whole point of the silhouette.
+magick "$SB/crops/bone_stalk/f5.png" \
+  -fill "$(get bone)" -draw "ellipse 16,8 7,7 0,360" \
+  -fill "$(get night_base)" -draw "ellipse 13,7 2,2 0,360 ellipse 19,7 2,2 0,360" \
+  -fill "$(get ink)" -draw "point 13,7 point 19,7" \
+  -fill "$(get bone)" -draw "rectangle 14,14 18,16 rectangle 14,20 18,22 rectangle 14,26 18,28 rectangle 14,32 18,34" \
+  -fill "$(get parchment)" -draw "rectangle 14,15 18,15 rectangle 14,21 18,21 rectangle 14,27 18,27" \
+  "$SB/crops/bone_stalk/f5.png"
+for crop in wheat tomato gourd moonlily bone_stalk; do
   magick "$SB"/crops/"$crop"/f?.png +append "$SB/crops/${crop}_6stage_192x48.png"
   rm -rf "$SB/crops/$crop"
 done
+
+# What comes out of the ground. A day crop yields itself, so it needs no art:
+# the picked plant's own frame is laid on its side. A night crop comes up wrong
+# sometimes, and that needs three objects only - a vertebra, a tooth, a carved
+# stone. Nothing here is a colour outside the master palette.
+magick -size 32x32 xc:none \
+  -fill "$(get bone)" -draw "ellipse 10,14 5,5 0,360 ellipse 22,18 5,5 0,360 rectangle 12,15 20,17" \
+  -fill "$(get parchment)" -draw "point 9,12 point 21,16" \
+  -fill "$(get ink)" -draw "point 16,16" \
+  "$SB/crops/item_bone.png"
+magick -size 32x32 xc:none \
+  -fill "$(get parchment)" -draw "ellipse 16,14 8,7 0,360 rectangle 12,16 14,26 rectangle 18,16 20,26" \
+  -fill "$(get bone)" -draw "point 13,12 point 19,12" \
+  -fill "$(get ink)" -draw "rectangle 12,17 13,25 rectangle 18,17 19,25" \
+  "$SB/crops/item_tooth.png"
+magick -size 32x32 xc:none \
+  -fill "$(get stone_mid)" -draw "ellipse 16,18 10,11 0,360" \
+  -fill "$(get stone_light)" -draw "ellipse 14,15 6,5 0,360" \
+  -stroke "$(get chisel_hi)" -strokewidth 1 -draw "line 11,14 21,14 line 16,14 16,24 line 12,22 20,22" -stroke none \
+  "$SB/crops/item_rune.png"
+magick "$SB/crops/item_bone.png" "$SB/crops/item_tooth.png" "$SB/crops/item_rune.png" \
+  +append "$SB/crops/harvest_items_3x_96x32.png"
+rm -f "$SB"/crops/item_*.png
 
 # ---------- actor: 4 facing rows x 6 walk frames, one shared 96px cell ----------
 # The facing rows are the point of this pass. One right-facing row plus flip_h
@@ -626,6 +684,13 @@ mkdir -p "$SB/fx"
 magick -size 128x128 -colorspace Gray \
   \( -size 128x128 radial-gradient:white-black \) -alpha off \
   "$SB/fx/light_glow_128x128.png"
+# The cell the player is about to act on. Corner brackets only: a filled or
+# outlined square would read as a tile that belongs to the ground, and an
+# outline is what the eye mistakes for a path edge at this scale. Four L-corners
+# in the 32px cell read as an aimed cursor instead.
+magick -size "${T}x${T}" xc:none -stroke "$(get parchment)" -strokewidth 2 \
+  -draw "line 2,2 10,2 line 2,2 2,10 line 21,2 29,2 line 29,2 29,10 line 29,21 29,29 line 29,29 21,29 line 2,21 2,29 line 2,29 10,29" \
+  "$SB/fx/cursor_32x32.png"
 
 # ---------- import manifest: drives the TileMapLayer setup in code ----------
 # The colour table is embedded from the same P array the art is drawn with, so
@@ -657,9 +722,21 @@ cat > "$SB/manifest.json" <<JSON
     { "name": "build_kit",   "dir": "props", "tiles": ["wall_straight","wall_corner_left","wall_corner_right","roof_ridge","roof_eave","roof_gable_left_32x64","roof_gable_right_32x64","sign_post","lantern_post_32x64","door_32x64","chimney_32x64","floor_64x64"],
       "y_sort": true, "snap_to_grid": true,
       "note": "floor_64x64 is an interior plank floor: authored for the interior pass, not stamped outdoors" },
-    { "name": "crops",       "dir": "crops", "sets": ["wheat_6stage_192x48","tomato_6stage_192x48","gourd_6stage_192x48"],
+    { "name": "crops",       "dir": "crops", "sets": ["wheat_6stage_192x48","tomato_6stage_192x48","gourd_6stage_192x48","moonlily_6stage_192x48","bone_stalk_6stage_192x48"],
       "frames": 6, "frame_px": [32, 48], "frame": "growth_stage 0..5",
-      "note": "rendered as pooled Sprite2D plants, not tilemap cells, so growth frames and Y-sort stay exact" }
+      "species_note": "phase=day grows and may be sown only while the sky is up, phase=night only after the grade comes in; yield=self means the plant's own head, otherwise the names come from this manifest's harvest layer items list. The day trio deliberately shares one 18s cadence so a beds capture still diffs to zero against the previous run; per-crop timings are a tuning pass.",
+      "species": [
+        { "id": "wheat",      "set": "wheat_6stage_192x48",  "phase": "day",   "stage_seconds": 18, "yield": ["self"] },
+        { "id": "tomato",     "set": "tomato_6stage_192x48", "phase": "day",   "stage_seconds": 18, "yield": ["self"] },
+        { "id": "gourd",      "set": "gourd_6stage_192x48",  "phase": "day",   "stage_seconds": 18, "yield": ["self"] },
+        { "id": "moonlily",   "set": "moonlily_6stage_192x48", "phase": "night", "stage_seconds": 14, "yield": ["tooth", "rune"] },
+        { "id": "bone_stalk", "set": "bone_stalk_6stage_192x48", "phase": "night", "stage_seconds": 11, "yield": ["bone"] }
+      ],
+      "note": "rendered as pooled Sprite2D plants, not tilemap cells, so growth frames and Y-sort stay exact" },
+    { "name": "harvest",     "dir": "crops", "sets": ["harvest_items_3x_96x32"],
+      "frames": 3, "frame_px": [32, 32], "frame": "item 0..2",
+      "items": ["bone", "tooth", "rune"],
+      "note": "what a night crop comes up holding: a vertebra, a tooth, a carved stone. Day crops yield their own head, so they need no object here." }
   ],
   "characters": [
     { "name": "walk_${FRAMES}f_${SW}x${SH}", "dir": "characters", "frames": ${FRAMES}, "rows": ${#ROWS[@]},
@@ -668,7 +745,7 @@ cat > "$SB/manifest.json" <<JSON
       "note": "left is mirrored from right in the art only, so the code never flips twice" }
   ],
   "light": { "texture": "light_glow_128x128", "tint": "lantern_amber" },
-  "fx": [ "light_glow_128x128" ]
+  "fx": [ "light_glow_128x128", "cursor_32x32" ]
 }
 JSON
 
@@ -729,5 +806,12 @@ if bad:
     sys.exit(1)
 print("manifest names match every file")
 PY
+check_rc=$?
+# The script has no `set -e`, and the manifest check is not the last command, so
+# a failed check used to be visible only in stderr while the exit code said fine.
+if [ "$check_rc" -ne 0 ]; then
+  echo "manifest check FAILED (rc=$check_rc): the art does not satisfy the manifest"
+  exit 1
+fi
 echo "=== palette colours: $(wc -l < "$SB/palette/palette.hex.txt") ==="
 

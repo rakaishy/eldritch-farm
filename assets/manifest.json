@@ -13,9 +13,21 @@
     { "name": "build_kit",   "dir": "props", "tiles": ["wall_straight","wall_corner_left","wall_corner_right","roof_ridge","roof_eave","roof_gable_left_32x64","roof_gable_right_32x64","sign_post","lantern_post_32x64","door_32x64","chimney_32x64","floor_64x64"],
       "y_sort": true, "snap_to_grid": true,
       "note": "floor_64x64 is an interior plank floor: authored for the interior pass, not stamped outdoors" },
-    { "name": "crops",       "dir": "crops", "sets": ["wheat_6stage_192x48","tomato_6stage_192x48","gourd_6stage_192x48"],
+    { "name": "crops",       "dir": "crops", "sets": ["wheat_6stage_192x48","tomato_6stage_192x48","gourd_6stage_192x48","moonlily_6stage_192x48","bone_stalk_6stage_192x48"],
       "frames": 6, "frame_px": [32, 48], "frame": "growth_stage 0..5",
-      "note": "rendered as pooled Sprite2D plants, not tilemap cells, so growth frames and Y-sort stay exact" }
+      "species_note": "phase=day grows and may be sown only while the sky is up, phase=night only after the grade comes in; yield=self means the plant's own head, otherwise the names come from this manifest's harvest layer items list. The day trio deliberately shares one 18s cadence so a beds capture still diffs to zero against the previous run; per-crop timings are a tuning pass.",
+      "species": [
+        { "id": "wheat",      "set": "wheat_6stage_192x48",  "phase": "day",   "stage_seconds": 18, "yield": ["self"] },
+        { "id": "tomato",     "set": "tomato_6stage_192x48", "phase": "day",   "stage_seconds": 18, "yield": ["self"] },
+        { "id": "gourd",      "set": "gourd_6stage_192x48",  "phase": "day",   "stage_seconds": 18, "yield": ["self"] },
+        { "id": "moonlily",   "set": "moonlily_6stage_192x48", "phase": "night", "stage_seconds": 14, "yield": ["tooth", "rune"] },
+        { "id": "bone_stalk", "set": "bone_stalk_6stage_192x48", "phase": "night", "stage_seconds": 11, "yield": ["bone"] }
+      ],
+      "note": "rendered as pooled Sprite2D plants, not tilemap cells, so growth frames and Y-sort stay exact" },
+    { "name": "harvest",     "dir": "crops", "sets": ["harvest_items_3x_96x32"],
+      "frames": 3, "frame_px": [32, 32], "frame": "item 0..2",
+      "items": ["bone", "tooth", "rune"],
+      "note": "what a night crop comes up holding: a vertebra, a tooth, a carved stone. Day crops yield their own head, so they need no object here." }
   ],
   "characters": [
     { "name": "walk_6f_576x384", "dir": "characters", "frames": 6, "rows": 4,
@@ -24,5 +36,5 @@
       "note": "left is mirrored from right in the art only, so the code never flips twice" }
   ],
   "light": { "texture": "light_glow_128x128", "tint": "lantern_amber" },
-  "fx": [ "light_glow_128x128" ]
+  "fx": [ "light_glow_128x128", "cursor_32x32" ]
 }

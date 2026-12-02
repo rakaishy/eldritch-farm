@@ -25,6 +25,13 @@ static func index(cell: Vector2i) -> int:
 	return cell.y * WORLD_TILES.x + cell.x
 
 
+# The inverse of index(). A plant record stores one int for its cell (that is the
+# cheapest thing to keep in a parallel array), so anything that wants to show or
+# reach that plant has to be able to read the int back.
+static func cell_from_index(cell_index: int) -> Vector2i:
+	return Vector2i(cell_index % WORLD_TILES.x, int(cell_index / WORLD_TILES.x))
+
+
 static func cells(rect: Rect2i) -> Array[Vector2i]:
 	var out: Array[Vector2i] = []
 	for y in rect.size.y:

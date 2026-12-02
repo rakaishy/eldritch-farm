@@ -12,12 +12,15 @@ tools/check.sh                                  # verification gate (see below)
 tools/run.sh --play                             # real window, all effects
 tools/run.sh --bench 90                           # headless logic self-check
 tools/run.sh --play --capture /abs/day.png --at 60 --phase 0.85   # real render
+tools/run.sh --play --capture /abs/a.png --at 60 --place 36,27 --facing up
 ```
 
 `--phase 0..1` sets the day/night clock (`DayNight.phase`) so one frame can be
 seen at day and at night without waiting through the 150 s cycle. `--at N` is a
 frame index; captures run under `--fixed-fps 60` so frame N reaches the same
-world state every time.
+world state every time. `--place x,y --facing <row name>` stands the player
+where a capture needs a worker and points them at something: a headless run has
+no keyboard, so a shot that is meant to show the aim cursor has to say so.
 
 **Runs are seeded.** `_ready()` calls `seed(1)` before anything is built unless
 `seed=N` is passed, because the crop growth timers and the lantern flicker draw
@@ -32,13 +35,16 @@ came back 1890x1012 — a ~2x integer scale of the 960x540 base, still pixel-exa
 and `--resolution 960x540` is only a request.
 
 **Every capture prints its own world→pixel mapping.** When the save succeeds
-the screenshot tool prints `capture: world 0,0 is at png X,Y (world at png 0,0 = -X,-Y)`,
-read from the viewport's real canvas transform. Use those numbers as `probe.py`'s
-last two arguments. Do not reuse `177 479`: that pair is only right when the window
-is taller than the 1536x1088 world (letterboxed, centred). When the window was
-1890x1014 the mapping was `177 -74` — the view was cropped 74 rows, and `-trim`'s
-bounding box said `+177+0`, which is meaningless for a cropped view and silently
-shifts every scan by ~4½ tile rows.
+the screenshot tool prints
+`capture: world 0,0 is at png X,Y scale S (world at png 0,0 = …)`, read from the
+viewport's real canvas transform. `png = world * scale + offset`: pass **both**
+numbers to `probe.py` and multiply world coordinates by `scale` before adding the
+offset. A window bigger than the 1536x1088 world shows the whole world at
+`scale 1.000`, centred, so a 1890x2046 capture put world (0,0) at png (177,479)
+= ((1890-1536)/2, (2046-1088)/2). A smaller window crops instead and the offset
+goes negative (`177 -74` for a 1890x1014 one) — `-trim`'s bounding box says
+`+177+0` there, which is meaningless for a cropped view and silently shifts every
+scan by ~4½ tile rows. Never reuse an offset from an older shot.
 
 ## Engine facts verified on this build (4.7)
 
@@ -84,6 +90,15 @@ These all cost a debugging cycle to find. Do not re-guess them.
   `.gd` with only `_init()` runs with no frame, so `get_tree()`/`get_viewport()`
   are unavailable there — probe scripts need `_ready()` and a scene whose root
   node type matches the script's base class.
+- `Vector2i.NONE` **does not exist** ("Cannot find member "NONE" in base
+  "Vector2i""), and `Vector2i.ZERO` is a real cell, so a sentinel is needed for
+  "aimed at nothing". World cells are 0-based, hence
+  `const NO_CELL := Vector2i(-1, -1)` in `farm_work.gd`.
+- `Packed*Array` has **no `pop_back()`** (plain `Array` does). Delete with
+  `arr.remove_at(arr.size() - 1)` — order does not matter for the plant tables,
+  so the code swaps the removed slot to the end first.
+- `Transform2D.get_scale()` **does** exist. It is how `screenshot_tool.gd` prints
+  the stretch factor a capture was rendered at, which the pixel probes need.
 
 ## Verification gate
 
@@ -101,7 +116,23 @@ These all cost a debugging cycle to find. Do not re-guess them.
 
 Both steps fail the gate on any `SCRIPT ERROR` / `Parse Error` / unexpected `ERROR:`.
 A Vulkan/swapchain line is expected on a GPU-less box; anything else is the
-project's fault. The run must print a `BENCH` line.
+project's fault. The run must print a `BENCH` line **and** a
+`TEST sown watered reaped uprooted ok` line.
+
+The bounded run is also the behaviour test: `FarmWork.self_test()` asserts the
+farm rules listed under "Farm rules the gate enforces" and returns the failures
+it found, which `main.gd` prints as `ERROR: farm self-test failed: …`. A
+screenshot cannot show a rule, so this is where rules live.
+
+Two counters on the `BENCH` line are expectations, not diagnostics — check them
+instead of assuming: `layer_cells=1584` counts only `world.layer("ground")`, so
+fence, building, prop and water changes must not move it; `plants=78` is every
+cell of the five planted beds (the fallow plot, `GameWorld.FALLOW_BEDS = 1`,
+holds none). A change in either means the layout changed.
+
+`--import` does not parse a tool script attached from code, so after editing
+one of those run `godot --path . --headless --check-only --script
+src/tools/screenshot_tool.gd` by hand.
 
 After editing GDScript, re-run `--import` once so
 `.godot/global_script_class_cache.cfg` is populated; without it the gate reports
@@ -163,6 +194,49 @@ bogus cross-file type errors.
 - World layout is deterministic (`GameWorld._hash(x, y)`), so screenshot diffs stay
   meaningful.
 
+## Farm rules the gate enforces (keep them)
+
+What a plant does is data, not code: `manifest.json["layers"][crops]["species"]`
+carries `id`, `set` (which growth sheet), `phase` (`day`/`night`), `stage_seconds`
+and `yield`, where `yield` is either `self` or item names from the `harvest`
+layer. Nothing in `src/` names a species, a sheet, or a frame count.
+
+- A stage only advances once that stage has been **watered**: a thirsty plant's
+  timer does not move, and `water()` credits `WATER_HEAD_START` (34%) of the
+  span, so the stage still takes its full span but starts closer. A plant that
+  is asleep in the wrong sky does not grow either; it keeps the stage it reached.
+- Day species root and reap only while the sky is up, night species only after
+  dark. `CropField.can_sow()` is the single player-facing gate — the verbs, the
+  HUD and the self-test all call it, so there is no second rule to drift from.
+  `DayNight.is_dark()` (`darkness >= 0.5`) plus `sky_word()` are the one night
+  test the whole game shares.
+- Authored beds plant through rule-free `_plant(cell, kind, true)`, so a night
+  capture can still show crops and the beds arrive watered and staggered; only
+  the public verbs (`sow`/`water`/`harvest`/`uproot`) apply the rules. `uproot`
+  is deliberately the only unconditional verb: a bed can always be cleared.
+- `GameWorld.FALLOW_BEDS = 1` leaves the last bed tilled and empty and exports
+  `world.fallow_cells`, so the sowing rules have ground to demonstrate on.
+- A harvest's contents come from the manifest, never from the verb: night crops
+  yield hash-picked items (`tooth`/`rune`/`bone`) drawn from the harvest sheet;
+  day crops yield their own head, laid on its side (`rotation = PI * 0.5`) as a
+  pooled drop sprite that fades over `DROP_SECONDS` (2.5 s) instead of blinking
+  off. `CropField.has_item()` proves a yielded name has art behind it.
+- The flask holds `FLASK_CAP` (3) charges and every watering costs one; standing
+  **in** a water tile refills it free (`_fill_flask` reads
+  `world.tile_at("water", actor.cell())`) — water is a place you walk to.
+- Verbs act along the facing ray: the first plant within `REACH` (3) steps, else
+  the first empty tilled cell, and `_is_soil()` reads that back from the ground
+  layer instead of copying the bed layout. One press per action (key-edge
+  detection); `J/K/L/;` are sow/water/reap/uproot and the number keys pick the
+  seed in hand.
+- The aim cursor asks in the palette: `harvest_gold` brackets where a verb would
+  work under this sky, `rust_red` where the sky refuses. Verified by comparing
+  the aimed cell's colour histogram at `--phase 0.1` with `--phase 0.9`: the
+  same 68-pixel stroke mass is gold-tinted by day and rust-tinted by dark.
+- The cursor is a child of `FarmWork`, which is attached after the Y-sorted
+  `Stage`: tree order puts the mark on top. A `z_index` on a child of the tile
+  layers cannot lift it out of that subtree.
+
 ## Performance rules this project is held to
 
 60+ FPS target, ≤16.6 ms per frame. No allocations in per-frame loops; cache node
@@ -180,8 +254,11 @@ submission only.
 - **47-tile water autotile set** for pond shores: ungenerated and unwired.
 - **Real art**: hand-corrected tiles, 4 directional walk rows
   (`characters[0].rows` + `frame_px` in the manifest already drive the loader),
-  the ~40-part building kit, lantern props instead of the `sign_post` light
-  anchors, and picking/harvest for `crop_field.gd` (stages stop at harvest-ready).
+  the ~40-part building kit, and lantern props instead of the `sign_post` light
+  anchors. Sowing, watering, harvesting and clearing beds are implemented and
+  asserted by the gate; the plant, item and cursor art is still generator output.
+- **Cottage interior**: `floor_64x64` is declared but unused because there is no
+  interior to put it in, and no hearth light to justify going inside.
 
 ## Layout rules the render now satisfies (probed in a capture — keep them)
 
@@ -226,6 +303,18 @@ submission only.
   from the lantern pools at the gate.
 - No tile layer, prop or crop is re-authored for a time of day. `modulate` and
   the light pool are the only night-time knobs.
+
+- A change to what is planted is proven by a pair of captures at the same
+  `--place`, `--at` and `--phase`: identical framing, so the two shots can be
+  cropped at the same png coordinates and compared pixel-for-pixel with no world
+  maths. Removing the last bed's measured `AE=0` on a crop of a planted bed (nothing
+  else moved) while the fallow plot went from 51 distinct colours to 7 — crops
+  gone, bare soil left. Use the colour count as well as `AE`: a smaller number
+  of colours is what "the plants were removed" looks like.
+- A capture whose window is larger than the 1536x1088 world comes back at
+  `scale 1.000` with the world centred, so a crop is a whole number of world
+  pixels and `AE` is exact. That is the framing to use for regression pairs;
+  a cropped window still works but the offset goes negative.
 
 ## Still open in the placeholder render
 

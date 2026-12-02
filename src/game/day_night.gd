@@ -30,6 +30,9 @@ const MOONLIFT := Color(1.45, 1.60, 1.95)
 var kit: AssetKit
 var focus := Vector2.ZERO
 var phase := 0.55 # 0..1 through the day; start at dusk, the look under test
+var darkness := 0.0 # 0 = full day, 1 = full night. The crop simulation and the
+# light pool both read this one number, so "when does a night crop grow" and
+# "when does a lantern come on" can never disagree.
 var lit_count := 0
 
 var _modulate: CanvasModulate
@@ -60,9 +63,21 @@ func pool_size() -> int:
 	return _lights.size()
 
 
+func is_dark() -> bool:
+	# The switch every rule about night crops keys off: the same 0.5 the lanterns
+	# are already ramping past, so the world does not change its mind twice.
+	return darkness >= 0.5
+
+
+func sky_word() -> String:
+	# Messages name the sky the way the player sees it, and one call keeps the
+	# wording of every refusal consistent.
+	return "the dark" if is_dark() else "the light"
+
+
 func _process(delta: float) -> void:
 	phase = fmod(phase + delta / CYCLE_SECONDS, 1.0)
-	var darkness := clampf((phase - 0.5) / 0.22, 0.0, 1.0)
+	darkness = clampf((phase - 0.5) / 0.22, 0.0, 1.0)
 	_modulate.color = _grade_at(phase)
 	if _water != null:
 		# 1.0 at day, so a day capture is pixel-identical; the pond only lifts as

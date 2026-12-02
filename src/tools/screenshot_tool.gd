@@ -111,9 +111,11 @@ func _capture_to(path: String) -> void:
 		# world (0,0) landed: a guess made by trimming the letterbox is meaningless
 		# once the view is cropped, and a nested camera is not always findable
 		# from the root viewport.
-		var at: Vector2 = get_viewport().get_canvas_transform() * Vector2.ZERO
-		print("capture: world 0,0 is at png %d,%d (world at png 0,0 = %d,%d)" % [
-			int(at.x), int(at.y), int(-at.x), int(-at.y)])
+		var tf: Transform2D = get_viewport().get_canvas_transform()
+		var at: Vector2 = tf * Vector2.ZERO
+		print("capture: world 0,0 is at png %d,%d scale %.3f (world at png 0,0 = %d,%d)" % [
+			int(at.x), int(at.y), tf.get_scale().x,
+			int(-at.x / tf.get_scale().x), int(-at.y / tf.get_scale().x)])
 	else:
 		# 4.7 returns an Error enum value from `save_png()`, not a String, and
 		# there is no `OS.error_string()` to turn it into text.

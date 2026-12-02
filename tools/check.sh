@@ -8,7 +8,10 @@
 #      (missing methods, bad tile ids, wrong resource types) never show up in a
 #      compile check.
 #
-# Any SCRIPT ERROR / parse error / runtime ERROR fails the gate.
+# Any SCRIPT ERROR / parse error / runtime ERROR fails the gate. The bounded run
+# also asserts the sowing and day/night rules (`FarmWork.self_test`): a failure
+# there prints an `ERROR: farm self-test` line, so the gate is the test harness
+# for the behaviour no screenshot can show.
 
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -31,7 +34,7 @@ echo "2/2 run: $GODOT --path . --headless --rendering-driver dummy --quit-after 
 # renderer that crops the world.
 "$GODOT" --path . --headless --rendering-driver dummy \
 	--quit-after "$BENCH" --print-fps -- "bench=$BENCH" >"$LOG" 2>&1
-grep -E 'BENCH|FPS' "$LOG" | head -5
+grep -E 'BENCH|TEST|FPS' "$LOG" | head -6
 # Errors about Vulkan and the missing swapchain are expected on a headless box
 # without a GPU; anything else is the project's own fault.
 if grep -E 'SCRIPT ERROR|Parse Error|ERROR:' "$LOG" | grep -vEi 'vulkan|swapchain|swap chain|GPU|error 43'; then

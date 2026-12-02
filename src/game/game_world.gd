@@ -12,6 +12,10 @@ const POND := Rect2i(5, 22, 8, 6)         # wilds, outside the fence
 # 13 (eave) and 12 (ridge) and row 11 stays grass between the roof and the fence.
 const COTTAGE := Rect2i(19, 14, 8, 3)     # walls x 19..26, y 14..16
 const GATE_X := 22                            # lines up with the door column
+# The last bed in BED_RECTS is tilled but left unplanted: a field that is already
+# full of crops leaves the sow verb nothing to aim at, and bare furrows read as
+# a plot waiting for its sower rather than a hole in the render.
+const FALLOW_BEDS := 1
 const BED_RECTS: Array[Rect2i] = [
 	# Two bed rows below the cottage; none of them crosses the lane column.
 	Rect2i(17, 18, 4, 3), Rect2i(24, 18, 6, 3), Rect2i(33, 18, 6, 3),
@@ -24,6 +28,9 @@ var layers: Dictionary = {}              # manifest layer name -> TileMapLayer
 var solid: PackedByteArray = PackedByteArray() # 1 byte per cell; no bool array in 4.7
 var light_anchors: Array[Vector2] = []   # world px, consumed by DayNight
 var beds: Array[Dictionary] = []         # planted rects, consumed by CropField
+# The unplanted bed, as cells: the sowing rules need ground to demonstrate them
+# on, and a self-check should not depend on where the player happens to stand.
+var fallow_cells: Array[Vector2i] = []
 
 
 func build(asset_kit: AssetKit) -> void:
@@ -46,6 +53,18 @@ func open(cell: Vector2i) -> bool:
 
 func layer(name: String) -> TileMapLayer:
 	return layers[name]
+
+
+func tile_at(layer_name: String, cell: Vector2i) -> String:
+	# The name the manifest and the generator both speak, read back from a cell.
+	# "is this tilled ground" and "is this the bank" are then answered from the
+	# same data the render shows, not from a second copy of the layout in code.
+	if not layers.has(layer_name) or not Grid.in_world(cell):
+		return ""
+	var source: int = layers[layer_name].get_cell_source_id(cell)
+	if source < 0:
+		return ""
+	return kit.tile_name(layer_name, source)
 
 
 func _build_layers() -> void:
@@ -154,6 +173,15 @@ func _author_beds() -> void:
 			if _hash(cell.x, cell.y) % 2 == 1:
 				soil = "soil_tilled_2"
 			_stamp(ground, cell, "ground", soil, true)
+		if bed_index >= BED_RECTS.size() - FALLOW_BEDS:
+			# fallow: the soil is authored, the crop is the player's to choose.
+			# The cells are kept as data so a self-check can always find an empty
+			# plot to demonstrate the sowing rules on without depending on where
+			# the player happens to be standing.
+			for fcell in Grid.cells(bed_rect):
+				fallow_cells.append(fcell)
+			bed_index += 1
+			continue
 		beds.append({ "rect": bed_rect, "crop": String(sets[bed_index % sets.size()]) })
 		bed_index += 1
 

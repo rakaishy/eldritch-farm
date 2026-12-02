@@ -9,6 +9,7 @@ const ANIM_FPS := 8.0                # stepped pixel timing, never interpolated
 const FEET_HALF := Vector2(11, 5)    # the collision box, under the sprite mass
 
 var world: GameWorld = null
+var facing_name := "down" # the manifest row name the sprite is showing, read by FarmWork
 var _anim_time := 0.0
 var _row_for: Dictionary = {} # facing name -> row index, from the manifest
 var _dir_row := 0
@@ -48,7 +49,12 @@ func _physics_process(delta: float) -> void:
 
 
 func _face(wanted: Vector2) -> void:
-	var facing := _facing_name(wanted)
+	var intended := _facing_name(wanted)
+	# Which row to draw is an art-availability question; which way the player
+	# looks is not. A sheet with three rows mirrors the fourth, and the aim still
+	# follows the direction the player pressed, so the two are recorded apart.
+	facing_name = intended
+	var facing := intended
 	if not _row_for.has(facing):
 		# Only a sheet missing this row mirrors its opposite, and only a
 		# horizontal pair mirrors cleanly: four rows means no mirroring at all,

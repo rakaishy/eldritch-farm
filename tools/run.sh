@@ -4,6 +4,9 @@
 #   tools/run.sh --play                                # real window, all effects
 #   tools/run.sh --bench 90                            # headless self-check
 #   tools/run.sh --play --capture /abs/day.png --at 90 # real render of frame 90
+#   ... --place 36,27 --facing up                      # stands the player anywhere
+#     and points them at something: a headless run has no keyboard, so a capture
+#     meant to show the aim cursor has to say where the player stands.
 #
 # What this build (Godot 4.7.2, no GPU, no X server on this box) can and cannot
 # do, established by running it:
@@ -29,6 +32,8 @@ CAPTURE=""
 AT=""
 STEM=""
 PHASE=""
+PLACE=""
+FACING=""
 PLAY=0
 
 while [[ $# -gt 0 ]]; do
@@ -39,7 +44,9 @@ while [[ $# -gt 0 ]]; do
 		--at) AT="$2"; shift 2 ;;
 		--stem) STEM="$2"; shift 2 ;;
 		--phase) PHASE="$2"; shift 2 ;;
-		-h | --help) sed -n '2,26p' "$0"; exit 0 ;;
+		--place) PLACE="$2"; shift 2 ;;
+		--facing) FACING="$2"; shift 2 ;;
+		-h | --help) sed -n '2,29p' "$0"; exit 0 ;;
 		*) echo "unknown option: $1" >&2; exit 2 ;;
 	esac
 done
@@ -65,6 +72,12 @@ if [[ -n "$AT" ]]; then
 fi
 if [[ -n "$PHASE" ]]; then
 	USER_ARGS+=("phase=$PHASE")
+fi
+if [[ -n "$PLACE" ]]; then
+	USER_ARGS+=("place=$PLACE")
+fi
+if [[ -n "$FACING" ]]; then
+	USER_ARGS+=("facing=$FACING")
 fi
 
 if [[ "$PLAY" == 1 ]]; then
