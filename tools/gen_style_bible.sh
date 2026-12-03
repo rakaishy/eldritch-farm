@@ -73,24 +73,40 @@ rm -f "$SB"/palette/swatch_*.png "$SB"/palette/palette.json.part
 # moved". A seed taken from the tile's own name keeps every tile different from
 # its neighbours while making a second run of this generator byte-identical.
 _rnd=0
-rnd_below() { # $1 = range; xorshift-style step, bounded. Only ever called for
-  # small ranges (tile size, colour pick), never for real randomness.
-  _rnd=$(( (_rnd * 1103515223 + 12345) & 2147483647 ))
-  echo $(( _rnd % $1 ))
+_k=0
+rnd_below() { # $1 = range; a hash of (seed, call index). The value comes back in
+  # `$RND`, never on stdout: `x=$(rnd_below 32)` runs this in a subshell, so any
+  # state it advances is discarded and every call returned the same number — which
+  # collapsed the 40 speckle points of every tile onto one pixel. Take the value
+  # from mid-word bits (`>> 8`) rather than `% range` of a raw counter: the low
+  # bits of a linear counter repeat with period `range` and the speckle lands in
+  # one diagonal line. Only ever called for small ranges (tile size, colour pick).
+  local range="$1"
+  _k=$((_k + 1))
+  local v=$(( (_rnd + _k * 2654435761) & 4294967295 ))
+  v=$(( (v ^ (v >> 15)) & 4294967295 ))
+  v=$(( (v * 2246822519 + 3803493441) & 4294967295 ))
+  RND=$(( (v >> 8) % range ))
 }
 seed_from() { # the tile name, so a rename is a deliberate re-draw
   local name="${1##*/}"
   name="${name%.png}"
   _rnd=$(printf '%s' "$name" | cksum | cut -d' ' -f1)
+  _k=0 # the call counter restarts: the first point of a tile never depends on
+  # how many tiles were drawn before it, so adding a new tile cannot re-draw its
+  # neighbours.
 }
 speckle() {
   local f="$1" n="$2" c1="$3" c2="$4" c3="$5"
   local -a args=() k x y c
   seed_from "$f"
   for k in $(seq 1 "$n"); do
-    x=$(rnd_below "$T")
-    y=$(rnd_below "$T")
-    case $(rnd_below 4) in
+    rnd_below "$T"
+    x=$RND
+    rnd_below "$T"
+    y=$RND
+    rnd_below 4
+    case $RND in
       0) c="$c1" ;;
       1) c="$c2" ;;
       2) c="$c3" ;;

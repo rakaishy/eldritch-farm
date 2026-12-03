@@ -200,11 +200,22 @@ bogus cross-file type errors.
   `palette/master_palette_1280x40.png` was still moving with it; only
   `exclude-chunks=all` removed it. Prove it by running the generator twice and
   comparing `md5sum` over the scratch tree (53/53 match).
+- The seeded RNG has two silent failure modes, both hit here. Never call it as
+  `x=$(rnd_below 32)`: command substitution runs the function in a subshell, so
+  the state it advances is thrown away and every call returns the same number —
+  40 speckle points collapsed onto one pixel and every tile lost its texture
+  (`grass_0.png` went from 100 speckle px across 3 colours to 64 across 2, which
+  is how the bug was caught: **count colours**, a speckled tile with 2 colours
+  instead of 3 is the degenerate case). And taking a raw counter `% 32` walks
+  low bits with period 32, which lays the points on a diagonal. `rnd_below`
+  therefore hashes `(name, call index)`, reads the value from mid-word bits
+  (`>> 8`), and returns it in `$RND` for the caller to read in the parent shell.
 - Because the speckle seed source changed, the committed art tree was regenerated
   once. Layout probes still passed (the fence rails at world row 10 read
   continuous `worked_wood` with `timber_mid` at each tile centre), because only
   speckle positions moved — expect that one-time churn in any commit that changes
-  how art is generated.
+  how art is generated. It happened twice for exactly that reason: the seeded
+  rewrite, then the fix for the degenerate generator above.
 
 ## Shape of the project
 
