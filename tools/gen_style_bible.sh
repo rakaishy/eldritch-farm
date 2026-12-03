@@ -65,14 +65,32 @@ magick "$SB"/palette/swatch_*.png +append "$SB/palette/master_palette_1280x40.pn
 } > "$SB/palette/palette.json"
 rm -f "$SB"/palette/swatch_*.png "$SB"/palette/palette.json.part
 
-# ---------- deterministic helpers (one IM call per tile, seeded by $RANDOM) ----------
+# ---------- deterministic helpers (one IM call per tile, seeded by the file name) ----------
+# The speckle RNG used to come from `$RANDOM`, which reshuffled ~14 px of every
+# grass, soil and water tile on each run. Reproducibility is part of the
+# contract here: `cmp` and `magick compare -metric AE` on captures are the
+# regression tools, and they cannot say "the layout moved" from "the noise
+# moved". A seed taken from the tile's own name keeps every tile different from
+# its neighbours while making a second run of this generator byte-identical.
+_rnd=0
+rnd_below() { # $1 = range; xorshift-style step, bounded. Only ever called for
+  # small ranges (tile size, colour pick), never for real randomness.
+  _rnd=$(( (_rnd * 1103515223 + 12345) & 2147483647 ))
+  echo $(( _rnd % $1 ))
+}
+seed_from() { # the tile name, so a rename is a deliberate re-draw
+  local name="${1##*/}"
+  name="${name%.png}"
+  _rnd=$(printf '%s' "$name" | cksum | cut -d' ' -f1)
+}
 speckle() {
   local f="$1" n="$2" c1="$3" c2="$4" c3="$5"
   local -a args=() k x y c
+  seed_from "$f"
   for k in $(seq 1 "$n"); do
-    x=$((RANDOM % T))
-    y=$((RANDOM % T))
-    case $((RANDOM % 4)) in
+    x=$(rnd_below "$T")
+    y=$(rnd_below "$T")
+    case $(rnd_below 4) in
       0) c="$c1" ;;
       1) c="$c2" ;;
       2) c="$c3" ;;
@@ -692,6 +710,29 @@ magick -size "${T}x${T}" xc:none -stroke "$(get parchment)" -strokewidth 2 \
   -draw "line 2,2 10,2 line 2,2 2,10 line 21,2 29,2 line 29,2 29,10 line 29,21 29,29 line 29,29 21,29 line 2,21 2,29 line 2,29 10,29" \
   "$SB/fx/cursor_32x32.png"
 
+# ---------- ui: the one surface the player reads, so it is opaque by design ----------
+# The HUD text used to sit straight on grass: readable in daylight, and at night
+# the canvas grade dimmed the glyphs along with the field behind them, which is
+# what made it read as noise. The plate is a screen-space object drawn in `ink`
+# at full value; the 1px `stone_mid` edge plus a `night_base` bevel line is
+# what makes it read as an object rather than a black hole over the render.
+# Measured, not guessed: the theme's default label metrics render 16px glyph
+# bands on a 26px pitch, so the four lines this readout can print (two data
+# lines plus the refusal line the player needs when a key did nothing) would need
+# a 528x120 plate - half the base viewport's width. `hud.gd` overrides the font
+# size to 13, which measures as 13px bands on a 21px pitch and a widest line of
+# 455px from the plate corner, so this plate is 480x96: the text is inset 8px,
+# ends 25px from the right edge and 11px from the bottom. That is the whole
+# point of the file - if the plate ever clips a line, the rules the readout
+# teaches stop reading. Filled rects, not strokes: a 1px stroke centred on the
+# image edge half-falls outside it and comes back anti-aliased grey on a
+# nearest-filtered scale-up.
+mkdir -p "$SB/ui"
+magick -size 480x96 xc:"$(get stone_mid)" \
+  -fill "$(get night_base)" -draw "rectangle 1,1 478,94" \
+  -fill "$(get ink)" -draw "rectangle 2,2 477,93" \
+  "$SB/ui/hud_panel_480x96.png"
+
 # ---------- import manifest: drives the TileMapLayer setup in code ----------
 # The colour table is embedded from the same P array the art is drawn with, so
 # game code reads names ("lantern_amber"), never hex literals, and the table
@@ -745,12 +786,22 @@ cat > "$SB/manifest.json" <<JSON
       "note": "left is mirrored from right in the art only, so the code never flips twice" }
   ],
   "light": { "texture": "light_glow_128x128", "tint": "lantern_amber" },
-  "fx": [ "light_glow_128x128", "cursor_32x32" ]
+  "fx": [ "light_glow_128x128", "cursor_32x32" ],
+  "ui": { "panel": "hud_panel_480x96", "px": [480, 96], "frame": "plate for the dev readout",
+    "note": "the text plate is opaque ink so the canvas grade cannot dim the readout with the field behind it; sized from the measured label metrics for the four lines the readout can print, including the refusal line, so it is never stretched and never clips a line" }
 }
 JSON
 
 echo "=== files ==="
 find "$SB" -type f | sort
+# ---------- byte-stable output ----------
+# Drawing is reproducible now, but this ImageMagick writes a time-stamped ancillary
+# chunk into a PNG it composes from several inputs, so two runs produced the same
+# pixels in different bytes (`palette/master_palette_1280x40.png` was the one that
+# changed) and `tools/sync_assets.sh` showed art as rewritten on every sync. `all`
+# drops the ancillary chunks; after this, `cmp` on a synced file proves the generator
+# is the source of truth instead of the clock.
+find "$SB" -name '*.png' -exec magick mogrify -define png:exclude-chunks=all {} +
 # The manifest is code, so the generator's own output has to satisfy it before
 # anything downstream does: every name it lists must exist, and a filename that
 # claims a size must match the pixels. This is the same assertion asset_kit.gd
@@ -800,6 +851,7 @@ for character in manifest["characters"]:
             bad.append("character sheet frame math: %s" % character["name"])
 for name in manifest["fx"]:
     check("fx", name)
+check("ui", manifest["ui"]["panel"])
 
 if bad:
     print("\n".join(bad))
