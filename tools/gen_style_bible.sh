@@ -467,16 +467,67 @@ magick -size "${T}x$((T * 2))" xc:none \
   -fill "$(get stone_light)" -draw "point 26,10 point 28,16 point 25,22 point 29,28" \
   "$SB/props/chimney_32x64.png"
 
-# Interior floor: planks running the long way with seams every 8px, so it agrees
-# with the wall language. Nothing outdoors uses it yet (the cottage has no
-# interior), which is why the layout stopped stamping it: a 64px plank patch on
-# grass reads as a random tan block, not a floor.
-magick -size "$((T * 2))x$((T * 2))" xc:none \
-  -fill "$(get timber_mid)" -draw "rectangle 0,0 63,63" \
-  -fill "$(get timber_shadow)" -draw "rectangle 0,7 63,7 rectangle 0,15 63,15 rectangle 0,23 63,23 rectangle 0,31 63,31 rectangle 0,39 63,39 rectangle 0,47 63,47 rectangle 0,55 63,55 rectangle 0,63 63,63" \
-  -fill "$(get worked_wood)" -draw "rectangle 0,6 63,6 rectangle 0,14 63,14 rectangle 0,22 63,22 rectangle 0,30 63,30 rectangle 0,38 63,38 rectangle 0,46 63,46 rectangle 0,54 63,54" \
-  -fill "$(get timber_dark)" -draw "rectangle 11,0 11,63 rectangle 43,0 43,63" \
-  "$SB/props/floor_64x64.png"
+# Work patio: 8px boards running along the row, a 32px tile stamped as a run.
+# It is a **ground** tile, not a prop - everything the feet stand on lives on
+# the ground layer, which is what lets the hearth and a worker stand on top of
+# it instead of fighting the Y-sorted kit for draw order.
+#
+# Two versions of this failed on the ground layer and were measured, not guessed.
+# A 64px-tall deck had no legal footprint: the wall foot is row 16 and the beds
+# and the beds start at row 18, so the only ground row visible beside a wall is
+# one row tall. A 64px-wide tile then painted exactly one cell: a TileMapLayer
+# draws its neighbours over it, so the right half vanished and the left half sat
+# under the hearth standing on it - the probe still read `floor_64x32` in the
+# cell while the capture showed grass. A deck is therefore a *run of tiles*,
+# which is also how grass, soil and cobbles work.
+#
+# Only the board seams are horizontal lines, at a multiple of 8 so they continue
+# across a tile edge; fixed vertical lines were the first attempt and read as
+# 64px matting. The dark line at the bottom row is the deck's edge against the
+# grass. Butt joints are one short break per board at a name-seeded x, which
+# breaks up the repeat while every board stays one straight line.
+seed_from "floor_32x32"
+# an array, not a string: word-splitting a built-up draw string broke the
+# multi-argument -draw calls before (see the generator traps in AGENTS.md)
+floor_joints=()
+for board in 0 1 2 3; do
+  top=$((board * 8))
+  rnd_below 20
+  floor_joints+=( -draw "rectangle $((3 + RND)),$top $((3 + RND)),$((top + 6))" )
+done
+magick -size "${T}x${T}" xc:none \
+  -fill "$(get timber_mid)" -draw "rectangle 0,0 31,31" \
+  -fill "$(get timber_shadow)" -draw "rectangle 0,7 31,7 rectangle 0,15 31,15 rectangle 0,23 31,23 rectangle 0,31 31,31" \
+  -fill "$(get timber_light)" -draw "rectangle 0,6 31,6 rectangle 0,14 31,14 rectangle 0,22 31,22" \
+  -fill "$(get timber_dark)" "${floor_joints[@]}" \
+  "$SB/tiles/floor_32x32.png"
+speckle "$SB/tiles/floor_32x32.png" 9 "$(get timber_shadow)" "$(get timber_dark)" "$(get timber_light)"
+
+# Hearth: a wall hearth, not a fireplace. The masonry is only what holds the fire
+# - back plate, two jambs, a grate - and the flat stone pad in front of it, so the
+# fire is the largest mass in the tile. The first version drew a full stone block
+# with a mantel slab floating over it, and at 32px that read as a wall box with a
+# small fire in a window. Three fire colours, hottest at the core:
+# hearth_orange outer, harvest_gold inner, lantern_amber core (the same amber
+# the lantern glass uses, which is why the light anchor can share it). The flame
+# is three stacked steps, widest at the grate: one rectangle read as a fire-shaped
+# hole in the masonry rather than a fire.
+magick -size "${T}x${T}" xc:none \
+  -fill "$(get stone_shadow)" -draw "rectangle 1,0 30,19" \
+  -fill "$(get stone_mid)" -draw "rectangle 2,1 29,18" \
+  -fill "$(get chisel_hi)" -draw "rectangle 2,1 29,1" \
+  -fill "$(get stone_light)" -draw "rectangle 2,2 6,18 rectangle 25,2 29,18" \
+  -fill "$(get stone_shadow)" -draw "rectangle 2,5 29,5 rectangle 2,10 29,10 rectangle 2,15 29,15" \
+  -fill "$(get stone_shadow)" -draw "rectangle 3,7 5,7 rectangle 3,12 5,12 rectangle 3,17 5,17 rectangle 26,7 28,7 rectangle 26,12 28,12" \
+  -fill "$(get ink)" -draw "rectangle 7,3 24,18" \
+  -fill "$(get hearth_orange)" -draw "rectangle 8,8 23,16 rectangle 11,5 20,7 rectangle 13,3 18,4" \
+  -fill "$(get harvest_gold)" -draw "rectangle 11,11 20,16 rectangle 13,9 18,10" \
+  -fill "$(get lantern_amber)" -draw "rectangle 14,13 17,16" \
+  -fill "$(get timber_shadow)" -draw "rectangle 7,17 24,17" \
+  -fill "$(get stone_mid)" -draw "rectangle 0,20 31,29" \
+  -fill "$(get stone_light)" -draw "rectangle 0,20 31,20" \
+  -fill "$(get stone_shadow)" -draw "rectangle 10,21 10,29 rectangle 21,21 21,29 rectangle 0,30 31,31" \
+  "$SB/props/hearth_32x32.png"
 
 # ---------- crops: 6 growth stages per crop, so the farm reads as time passing ----------
 for crop in wheat tomato gourd; do
@@ -664,22 +715,29 @@ montage_geom() { # $1 out-prefix, $2 columns, rest = inputs
   mv "$out" "${prefix}_${wh}.png"
 }
 
-# 7 columns: the sheet lists exactly the tiles the manifest declares, and a
-# multiple of the column count means the contact sheet has no ragged last row.
-montage_geom "$SB/tiles/tiles_sheet" 7 \
+# 8 columns: the sheet lists exactly the tiles the manifest declares, and a
+# multiple of the column count means the contact sheet has no ragged last row
+# (24 parts = 3 review rows). The 64px deck sits in a 64px cell with its
+# baselines on the same line as the tall parts, which is how it gets reviewed.
+montage_geom "$SB/tiles/tiles_sheet" 8 \
     "$SB/tiles/grass_0.png" "$SB/tiles/grass_1.png" "$SB/tiles/grass_2.png" "$SB/tiles/soil_tilled.png" \
     "$SB/tiles/soil_tilled_2.png" "$SB/tiles/path_stone.png" "$SB/tiles/water_deep.png" \
     "$SB/tiles/water_deep_2.png" "$SB/tiles/shore_water_n.png" "$SB/tiles/shore_water_s.png" "$SB/tiles/shore_water_e.png" \
     "$SB/tiles/shore_water_w.png" "$SB/tiles/shore_water_ne.png" "$SB/tiles/shore_water_nw.png" \
     "$SB/tiles/shore_water_se.png" "$SB/tiles/shore_water_sw.png" \
     "$SB/tiles/fence_segment.png" "$SB/tiles/fence_segment_v.png" "$SB/tiles/fence_post.png" \
-    "$SB/tiles/fence_post_v.png" "$SB/tiles/hedge.png" "$SB/tiles/stone_small.png" "$SB/tiles/monolith_32x64.png"
-montage_geom "$SB/props/build_kit_sheet" 4 \
+    "$SB/tiles/fence_post_v.png" "$SB/tiles/hedge.png" "$SB/tiles/stone_small.png" "$SB/tiles/monolith_32x64.png" \
+    "$SB/tiles/floor_32x32.png"
+# 6 columns: the sheet lists exactly the parts the manifest declares, and a
+# multiple of the column count means the contact sheet has no ragged last row.
+# Two review rows of 6 is where a reviewer compares baselines; a 13-part kit
+# left a row of one, which is why the count moves with the list.
+montage_geom "$SB/props/build_kit_sheet" 6 \
     "$SB/props/wall_straight.png" "$SB/props/wall_corner_left.png" "$SB/props/wall_corner_right.png" \
     "$SB/props/roof_ridge.png" "$SB/props/roof_eave.png" "$SB/props/sign_post.png" \
     "$SB/props/roof_gable_left_32x64.png" "$SB/props/roof_gable_right_32x64.png" \
     "$SB/props/door_32x64.png" "$SB/props/chimney_32x64.png" "$SB/props/lantern_post_32x64.png" \
-    "$SB/props/floor_64x64.png"
+    "$SB/props/hearth_32x32.png"
 else
   # no montage: a single row is less convenient to review, but it is still
   # grid-exact, and both paths name the sheet from the geometry that came out.
@@ -768,7 +826,8 @@ cat > "$SB/manifest.json" <<JSON
   "grid": { "tile_size": $T, "actor_cell": $CELL, "base_viewport": [${BW}, ${BH}] },
   "colors": ${colors_json},
   "layers": [
-    { "name": "ground",      "dir": "tiles", "tiles": ["grass_0","grass_1","grass_2","soil_tilled","soil_tilled_2","path_stone"] },
+    { "name": "ground",      "dir": "tiles", "tiles": ["grass_0","grass_1","grass_2","soil_tilled","soil_tilled_2","path_stone","floor_32x32"],
+      "note": "floor_32x32 is plank decking for the work patio, stamped only as a run that touches a structure, never on a bed or the lane" },
     { "name": "water",       "dir": "tiles", "tiles": ["water_deep","water_deep_2","shore_water_n","shore_water_s","shore_water_e","shore_water_w","shore_water_ne","shore_water_nw","shore_water_se","shore_water_sw"],
       "shore_suffix": "which side of the tile the water is on",
      "variant_note": "water_deep and water_deep_2 are picked per cell by hash so the wave lines stop lining up into ruled rows",
@@ -776,9 +835,9 @@ cat > "$SB/manifest.json" <<JSON
     { "name": "walls",       "dir": "tiles", "tiles": ["fence_segment","fence_segment_v","fence_post","fence_post_v","hedge","stone_small","monolith_32x64"],
       "y_sort": true, "sort_y": "sprite bottom edge",
       "note": "fence_segment carries horizontal rails (a run along the row), fence_segment_v vertical rails (a run down a column), fence_post/fence_post_v the heavy upright for a row run and a column run; every post tile carries its own rails, so the outline stays continuous through turns, gate jambs and posts" },
-    { "name": "build_kit",   "dir": "props", "tiles": ["wall_straight","wall_corner_left","wall_corner_right","roof_ridge","roof_eave","roof_gable_left_32x64","roof_gable_right_32x64","sign_post","lantern_post_32x64","door_32x64","chimney_32x64","floor_64x64"],
+    { "name": "build_kit",   "dir": "props", "tiles": ["wall_straight","wall_corner_left","wall_corner_right","roof_ridge","roof_eave","roof_gable_left_32x64","roof_gable_right_32x64","sign_post","lantern_post_32x64","door_32x64","chimney_32x64","hearth_32x32"],
       "y_sort": true, "snap_to_grid": true,
-      "note": "floor_64x64 is an interior plank floor: authored for the interior pass, not stamped outdoors" },
+      "note": "hearth_32x32 is the open fire on the patio: 32px so its base sits on the ground line, and the light anchor points at its firebox, not its middle" },
     { "name": "crops",       "dir": "crops", "sets": ["wheat_6stage_192x48","tomato_6stage_192x48","gourd_6stage_192x48","moonlily_6stage_192x48","bone_stalk_6stage_192x48"],
       "frames": 6, "frame_px": [32, 48], "frame": "growth_stage 0..5",
       "species_note": "phase=day grows and may be sown only while the sky is up, phase=night only after the grade comes in; yield=self means the plant's own head, otherwise the names come from this manifest's harvest layer items list. The day trio deliberately shares one 18s cadence so a beds capture still diffs to zero against the previous run; per-crop timings are a tuning pass.",

@@ -12,6 +12,13 @@ const POND := Rect2i(5, 22, 8, 6)         # wilds, outside the fence
 # 13 (eave) and 12 (ridge) and row 11 stays grass between the roof and the fence.
 const COTTAGE := Rect2i(19, 14, 8, 3)     # walls x 19..26, y 14..16
 const GATE_X := 22                            # lines up with the door column
+# There is no room behind the wall band to walk into, so the plank floor goes
+# where the camera can see it: one row of decking against the cottage's south
+# wall, east of the lane, with the hearth built into the wall's near corner.
+# One row because the wall foot is row 16 and the beds start at row 18 - a
+# taller run would sit under a soil cell - and the run stops at the wall's
+# right corner so it never crosses the lane column a worker walks up to.
+const PORCH := Rect2i(GATE_X + 1, COTTAGE.end.y, 4, 1) # x 23..26, y 17
 # The last bed in BED_RECTS is tilled but left unplanted: a field that is already
 # full of crops leaves the sow verb nothing to aim at, and bare furrows read as
 # a plot waiting for its sower rather than a hole in the render.
@@ -273,11 +280,27 @@ func _author_cottage() -> void:
 	# higher: it pierces the roof instead of sitting flush with it, which is
 	# what a stack on the near slope of a roof looks like from this angle.
 	_stamp(build_kit, Vector2i(left + 1, ridge), "build_kit", "chimney_32x64", true)
-	# floor_64x64 is authored but deliberately not stamped: it is an interior
-	# plank floor, and outdoors it read as a tan block floating on grass.
-	# The door is a prop, so a light there is honest: the hearth reads as coming
-	# from inside. Everything else that carries light is a lantern post.
-	light_anchors.append(Grid.feet_px(Vector2i(GATE_X, base)) + Vector2(0, -Grid.TILE))
+	# The deck is stamped on the **ground** layer, never the build kit: the ground
+	# layer is what the feet stand on, so the hearth and any worker standing on
+	# the boards draw above them instead of fighting the Y-sorted kit for order.
+	# It is a run of 32px tiles rather than one wide tile: a TileMapLayer draws
+	# its neighbours over the tile, so a 64px-wide floor painted one cell and
+	# vanished under the next (measured: the cell read `floor_64x32`, the capture
+	# showed grass). Walkable (is_solid = false), because a porch you cannot
+	# stand on is a painting of a porch.
+	for deck_x in range(PORCH.position.x, PORCH.end.x):
+		_stamp(layer("ground"), Vector2i(deck_x, PORCH.position.y), "ground", "floor_32x32", false)
+	# The hearth is the fire the light used to come nowhere near: the door cell
+	# had a bare anchor because "the hearth reads as being inside" was the best
+	# story available. Now there is a fire, and it is built against the wall's
+	# near corner - its 32px top edge meets the wall's bottom edge, which is
+	# what an outdoor hearth leaning on a house looks like from this angle. The
+	# light goes in the firebox, not at the middle of the object: the flame core
+	# is rows 9..15 of the 32px art, which is 20px above the ground line of the
+	# cell.
+	var hearth_cell := Vector2i(PORCH.end.x - 1, PORCH.position.y)
+	_stamp(build_kit, hearth_cell, "build_kit", "hearth_32x32", true)
+	light_anchors.append(Grid.feet_px(hearth_cell) + Vector2(0, -20))
 	var gate_posts: Array[int] = [GATE_X - 2, GATE_X + 2]
 	for post in gate_posts:
 		var cell := Vector2i(post, FARMSTEAD.end.y - 1)

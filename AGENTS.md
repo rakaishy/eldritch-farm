@@ -67,12 +67,26 @@ These all cost a debugging cycle to find. Do not re-guess them.
   `--resolution`/`--position` are requests the window manager may override.
 - No `PackedBoolArray` (use `PackedByteArray`). `Rect2i`/`Rect2` have neither
   `has()` nor `contains()`; `Rect2.has_point` exists, `Rect2i` bounds are manual.
-  `Rect2i` has `position/size/end/get_center` but no `area()`/`as_rect2i()`.
+  `Rect2i` has `position/size/end/get_center` but no `area()`/`as_rect2i()`, and
+  `end` is `position + size` - **exclusive on both axes**, so a one-row rect's
+  `end.y` is the row below it (that is how the hearth stamp landed under the
+  deck while `tile_at` still reported the deck).
 - `uint64` is **not** a type name in GDScript (`Could not find type "uint64"
   in the current scope`). The `seed()` builtin takes an `int` variable implicitly,
   so `var run_seed := 1; seed(run_seed)` compiles and runs.
 - `TileMapLayer.get_used_cells_count()` does not exist; use
   `get_used_cells().size()`. `TileSetAtlasSource` uses `texture_region_size`.
+- A tile whose `texture_region_size` is **wider** than `tile_size` still occupies
+  one cell, and its extra columns land on the neighbouring cell of that layer.
+  Where that neighbour is filled, the neighbour wins - so on the ground layer,
+  which fills every cell, only the part of the art inside the base cell survives
+  while `tile_at` keeps reporting the wide tile's name. Measured with
+  `floor_64x32`: the cell read `floor_64x32`, the capture showed grass where the
+  deck should have continued, and the deck strip held 341 plank pixels where four
+  `floor_32x32` tiles hold 1888. Tall art is different only because `_stamp()`
+  writes it from `cell - Vector2i(0, rows - 1)`, so the rows above the base
+  belong to that same write and no separate filled cell draws over them (see the
+  tall-art note below).
 - `Light2D` is abstract; there is no `OmniLight2D` — use `PointLight2D`/
   `DirectionalLight2D`. `Object` has no `has_property()`.
 - `Transform2D.xform()` and `xform_inv()` **do not exist** in 4.7 ("Cannot find
@@ -301,11 +315,13 @@ submission only.
 - **47-tile water autotile set** for pond shores: ungenerated and unwired.
 - **Real art**: hand-corrected tiles, 4 directional walk rows
   (`characters[0].rows` + `frame_px` in the manifest already drive the loader),
-  the ~40-part building kit, and lantern props instead of the `sign_post` light
-  anchors. Sowing, watering, harvesting and clearing beds are implemented and
-  asserted by the gate; the plant, item and cursor art is still generator output.
-- **Cottage interior**: `floor_64x64` is declared but unused because there is no
-  interior to put it in, and no hearth light to justify going inside.
+  the rest of the building kit (the patio's `floor_32x32` and `hearth_32x32`
+  are the first two parts to be stamped), and a grid-exact bitmap font for the
+  readout (~2.3k antialiased blend pixels remain). The gate posts already carry
+  `lantern_post_32x64` art with their light anchored in the glass; `sign_post`
+  is a bed sign and carries no light. Sowing, watering, harvesting and clearing
+  beds are implemented and asserted by the gate; the plant, item and cursor art
+  is still generator output.
 
 ## Layout rules the render now satisfies (probed in a capture — keep them)
 
@@ -338,7 +354,37 @@ submission only.
   furrows between phases was the first attempt and it read as stacked planks: a
   bed is only believable when each furrow is one straight line across every tile.
 - The cottage is 3 wall rows + 2 roof rows with gables that carry both roof rows
-  and a chimney stamped on the ridge row so its 64px art pierces the roof.
+  and a chimney stamped on the ridge row so its 64px art pierces the roof. It is
+  a **facade**: there is no room behind the wall band to walk into, so the hearth
+  and its deck are outdoors. An interior was considered and rejected - in this
+  projection it would only shrink the wall band, and the camera could not show it.
+- The work patio is a **run of `floor_32x32` ground tiles** against the
+  cottage's south wall, east of the lane (x 23..26, row 17): never one wide tile
+  (see the engine fact), never a prop (the ground layer is what the feet stand
+  on, so the hearth and a worker on the boards sort above it instead of fighting
+  the Y-sorted kit). One row tall because the wall foot is row 16 and the beds
+  start at row 18; the run starts at `GATE_X + 1` so the lane's cobbles keep
+  running unbroken to the door, and it stops at the wall's right corner. Planking
+  has to touch a building: the first placement out in the grass straddled the
+  paddock's west fence and left the fire outside the paddock. `layer_cells=1584`
+  still holds, because the deck replaces ground cells.
+- The hearth (`hearth_32x32`, `build_kit` layer, art under `props/`, solid)
+  stands on the deck cell at the wall's near corner, so its 32px top edge meets
+  the wall's bottom edge: a hearth built against the house is what this
+  projection can show. Its `PointLight2D` is anchored **in the firebox** - 20px
+  above the cell's base line, because the flame core is rows 9..15 of the 32px
+  art - not at the middle of the object. The fire is three colours hottest at
+  the core
+  (`hearth_orange` → `harvest_gold` → `lantern_amber`) and the masonry is only
+  a back plate, two jambs, a grate and a stone pad: the first 32px attempt was a
+  full stone block with a fire drawn inside, which read as "a wall box with a
+  small fire in a window" at game scale.
+- A hearth light is proven by ratio, not by eye: at `--phase 0.9` a 48x48
+  patch's day→night brightness ratio is 0.91 at the fire, 0.45 two cells away
+  and 0.35 in the far field, which is the unlit grade. Same `--at`, same framing.
+- `--place 24,17 --facing down` is the patio framing: a worker on the boards
+  with the fire at their right and the wall above it (that run's offset was
+  `(177,-74)`). The hearth is in the capture at world `(832,544)`.
 
 - Day/night is a grade plus a **moonlift on the water layer only**. Multiplying
   everything by `GRADE_NIGHT` puts `water_mid` and `grass_mid` both near 20/8-bit,
