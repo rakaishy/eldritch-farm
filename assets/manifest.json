@@ -36,5 +36,7 @@
       "note": "left is mirrored from right in the art only, so the code never flips twice" }
   ],
   "light": { "texture": "light_glow_128x128", "tint": "lantern_amber" },
-  "fx": [ "light_glow_128x128", "cursor_32x32" ]
+  "fx": [ "light_glow_128x128", "cursor_32x32" ],
+  "ui": { "panel": "hud_panel_480x96", "px": [480, 96], "frame": "plate for the dev readout",
+    "note": "the text plate is opaque ink so the canvas grade cannot dim the readout with the field behind it; sized from the measured label metrics for the four lines the readout can print, including the refusal line, so it is never stretched and never clips a line" }
 }

@@ -9,6 +9,7 @@ var field: CropField
 var cycle: DayNight
 var work: FarmWork
 var hud: HUD
+var hud_layer: CanvasLayer
 
 var _bench_frames := 0
 var _bench_limit := 0
@@ -83,10 +84,28 @@ func _ready() -> void:
 	add_child(work)
 	work.build(kit, world, actor, field, cycle)
 
+	# The readout belongs to the screen, not to the field. As a child of this
+	# world node it slid across the farmstead with the camera and took the
+	# CanvasModulate with it, which is what made the text unreadable at night;
+	# its own CanvasLayer keeps it pinned to the top-left corner and outside the
+	# grade. Position is in viewport pixels, so a capture finds it at the same
+	# png coordinates whatever the camera is doing.
+	hud_layer = CanvasLayer.new()
+	hud_layer.layer = 10
+	add_child(hud_layer)
+	# A CanvasLayer's children are not placed by a transform they can inherit
+	# usefully: `position` cannot be assigned ("Invalid assignment of property …
+	# on a base object of type "CanvasLayer""), and the layer's own placement is
+	# `offset`, a Vector2 that translates every child of the layer at once. That
+	# is the single place the readout's corner is decided; the Label and the plate
+	# only offset within it.
+	hud_layer.offset = Vector2(12, 12)
 	hud = HUD.new()
-	hud.position = Vector2(8, 6)
-	add_child(hud)
-	hud.setup(cycle, actor, field, work)
+	hud.position = Vector2(8, 6) # the plate insets by the same, so the text starts inside it
+	# setup before add_child: attaching a node runs its `_ready()` immediately,
+	# and `_ready()` is where the plate gets built from the kit.
+	hud.setup(kit, cycle, actor, field, work)
+	hud_layer.add_child(hud)
 
 	_bench_limit = int(_arg_value("bench"))
 	if not _arg_value("capture").is_empty() or not _arg_value("stem").is_empty():

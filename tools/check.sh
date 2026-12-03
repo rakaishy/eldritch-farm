@@ -36,7 +36,11 @@ echo "2/2 run: $GODOT --path . --headless --rendering-driver dummy --quit-after 
 	--quit-after "$BENCH" --print-fps -- "bench=$BENCH" >"$LOG" 2>&1
 grep -E 'BENCH|TEST|FPS' "$LOG" | head -6
 # Errors about Vulkan and the missing swapchain are expected on a headless box
-# without a GPU; anything else is the project's own fault.
+# without a GPU; anything else is the project's own fault. The filter is kept
+# deliberately narrow: the first version of this HUD (a `Sprite2D` plate) ended the
+# run with "1 RID of type CanvasItem was leaked" plus a decal-atlas complaint, and
+# that was a real defect to fix rather than noise to whitelist — declaring the
+# plate as a `TextureRect` made both reports go away.
 if grep -E 'SCRIPT ERROR|Parse Error|ERROR:' "$LOG" | grep -vEi 'vulkan|swapchain|swap chain|GPU|error 43'; then
 	FAILED=1
 fi

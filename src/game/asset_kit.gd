@@ -21,6 +21,7 @@ var actor_frame_px := Vector2i.ZERO
 var actor_row_dir: Array[String] = [] # row index -> facing name
 var light_glow: Texture2D = null
 var light_tint: Color = Color(1, 1, 1) # tint comes from a palette name
+var ui_panel: Texture2D = null # the readout plate; name and size from manifest["ui"]
 
 
 func build() -> void:
@@ -36,6 +37,7 @@ func build() -> void:
 			_build_crop_sheets(layer)
 	_build_fx()
 	_build_characters()
+	_build_ui()
 
 
 func _build_characters() -> void:
@@ -139,6 +141,20 @@ func _build_crop_sheets(layer: Dictionary) -> void:
 		assert(sheet.get_width() == frames * int(frame_px[0]),
 			"crop sheet width != frames * frame width: " + set_name)
 		crop_sheets[set_name] = sheet
+
+
+func _build_ui() -> void:
+	# The plate the readout sits on is an asset like any other: declared by name
+	# and size in the manifest, so nothing in `src/` hardcodes the path and the
+	# HUD may only ever draw it at the size it was authored at — a stretched
+	# pixel plate is a blurred one, which is the failure this whole pass is about.
+	var ui_cfg: Dictionary = manifest["ui"]
+	ui_panel = load("res://assets/ui/%s.png" % String(ui_cfg["panel"]))
+	assert(ui_panel != null, "missing ui plate: " + String(ui_cfg["panel"]))
+	var declared: Array = ui_cfg["px"]
+	assert(ui_panel.get_width() == int(declared[0])
+		and ui_panel.get_height() == int(declared[1]),
+		"ui plate size != declared px: " + String(ui_cfg["panel"]))
 
 
 func _asset_path(layer: Dictionary, asset: String) -> String:

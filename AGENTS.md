@@ -99,6 +99,28 @@ These all cost a debugging cycle to find. Do not re-guess them.
   so the code swaps the removed slot to the end first.
 - `Transform2D.get_scale()` **does** exist. It is how `screenshot_tool.gd` prints
   the stretch factor a capture was rendered at, which the pixel probes need.
+- `Label.text_modulate` **does not exist** in this build ("Identifier
+  "text_modulate" not declared in the current scope"). `self_modulate` is the
+  replacement and also the safe half: it tints only that node's own drawing, so
+  a plate child keeps the value it was authored with. (`strings /usr/bin/godot
+  | grep -c text_modulate` → 0 while `self_modulate` → 2 is how the absence was
+  checked without guessing.)
+- `CanvasLayer.position` cannot be assigned ("Invalid assignment of property
+  "position" … on a base object of type "CanvasLayer""); a layer's own placement
+  is `offset` (a `Vector2`), which translates every child of the layer at once.
+- `TextureRect.STRETCH_DISABLE` is a Godot 3 name — "Cannot find member
+  "STRETCH_DISABLE" in base "TextureRect"". This build's "draw at natural size"
+  value is `TextureRect.STRETCH_KEEP`.
+- A `Sprite2D` plate on the readout made the bounded run end with
+  `WARNING: 1 RID of type "CanvasItem" was leaked` plus
+  `ERROR: Decal Atlas: 1 textures were not removed from the atlas` and
+  `Aborted (core dumped)` at exit — the same image declared as a `TextureRect`
+  produces neither report. The gate's error filter was deliberately **not**
+  widened for it.
+- A node in a `CanvasLayer` is not world-mapped: a capture finds it at its
+  layer's `offset` in viewport pixels whatever the camera is doing, so the
+  readout's plate lands at png (12,12) regardless of `--place` or `--phase`,
+  while everything in the world still needs `world * scale + offset`.
 
 ## Verification gate
 
@@ -169,6 +191,20 @@ bogus cross-file type errors.
 - The manifest check asserts every declared tile exists, is non-blank
   (`%[mean] > 0`) and matches its declared size; a missing or blank tile fails
   the generator instead of showing up as a hole in a render.
+- The generator is byte-reproducible, and that is a tested property, not a hope.
+  `speckle` seeds its RNG from the tile's own name (`cksum`), and the last step
+  re-encodes every PNG with `-define png:exclude-chunks=all`. `$RANDOM` was the
+  first version: it reshuffled ~14 px of every grass, soil and water tile on
+  each run, so a re-sync read as a layout regression in every capture diff.
+  `-strip` does **not** fix it — the time-stamped chunk survives, and
+  `palette/master_palette_1280x40.png` was still moving with it; only
+  `exclude-chunks=all` removed it. Prove it by running the generator twice and
+  comparing `md5sum` over the scratch tree (53/53 match).
+- Because the speckle seed source changed, the committed art tree was regenerated
+  once. Layout probes still passed (the fence rails at world row 10 read
+  continuous `worked_wood` with `timber_mid` at each tile centre), because only
+  speckle positions moved — expect that one-time churn in any commit that changes
+  how art is generated.
 
 ## Shape of the project
 
@@ -316,11 +352,52 @@ submission only.
   pixels and `AE` is exact. That is the framing to use for regression pairs;
   a cropped window still works but the offset goes negative.
 
+- The dev readout is an opaque plate under a `Label`, inside its own
+  `CanvasLayer`, and it needs **both** mechanisms. Measured before: at
+  `--phase 0.9` the glyphs fell to `srgb(70,75,93)` because they were on the
+  world canvas and took the night grade with the field, and their first glyph
+  began at png (186,491) = world (9,12) because a world-canvas `Label` slides
+  with the camera. Measured after: the plate's ink bbox is `x 14..489 y 14..105`
+  whatever `--place`/`--facing` say, its frame is exactly the authored
+  `stone_mid` ring (1148 px) plus the `night_base` ring (1140 px), and glyph
+  cores are exactly `parchment` `#e9e2cf` at day **and** at night
+  (`graded_glyphs=0` at both). Text colour is `self_modulate` +
+  `palette_hex("parchment")`; never `text_modulate` (it does not exist here).
+- Plate size is measured, not guessed. The theme's default label metrics draw
+  16px glyph bands on a 26px pitch — four lines would need 528×120, half the
+  base viewport. The HUD overrides `font_size` to 13, which measures 13px bands
+  on a 21px pitch and a widest line of 455px, so the plate is
+  `hud_panel_480x96.png`: text inset 8px, 25px clear of the right edge. The
+  manifest declares those pixels and `AssetKit._build_ui()` asserts them; the
+  plate is a `TextureRect` with `STRETCH_KEEP` at 1:1, positioned `(-8,-6)`
+  relative to the label so it never stretches and the glyphs never touch the
+  frame. If the readout grows a longer line, resize the plate in both places
+  (generator `-size` + manifest `px`) rather than letting it clip.
+- A `CanvasLayer` is placed in **UI space**: `layer.offset` is in window pixels,
+  not world ones, so the panel lands at png (12,12) whatever the camera does —
+  that is what makes the readout camera-independent. Whether it covers the image
+  or a letterbox bar depends on the window: measured at 1890x2046 the world
+  begins at png (177,479) and the panel sits in the bar; measured at 1890x936
+  the world begins at png (177,-76) and the panel sits over the grass. Its own
+  pixels are identical in both (the authored rings, 1148 + 1140, and pure
+  `parchment` glyphs), which is the whole point of the plate. Acceptable for a
+  dev readout; if this ever becomes game UI, anchor it to the content rect
+  instead of a fixed corner.
+- The readout's `fps` field is the one value that can break a capture pair:
+  the measured rate jitters an 8×9 glyph block inside the plate between runs,
+  so under `--fixed-fps` the HUD prints the pinned timestep's rate instead
+  (`HUD.PINNED_STEP` compared against the `delta` it is given). With that in
+  place, two runs at the same `--at`/`--phase`/`--place` are **byte-identical**
+  (`cmp` clean), which is what the "Runs are seeded" claim needs to stay true.
+  Do not reintroduce a wall-clock or measured-rate value into the HUD text.
+
 ## Still open in the placeholder render
 
 - Beds and the pond depend on the generator's ramps: `soil_tilled`/`soil_tilled_2`
   stay inside the mid soil ramp, water stays inside the mid water ramp. Any ramp
   edit that leaves that range re-appears as near-black stripes in the capture.
-- HUD panel draws, but its text is not legible in a capture.
+- The readout uses the theme's built-in font: glyph cores come back as pure
+  `parchment`, edges as antialiased blends, so it is legible in a capture without
+  being pixel-art type. A grid-exact bitmap font is not authored yet.
 - The character sheet is placeholder work (4 direction rows × 6 frames exist
   as geometry; the drawing is not real art yet).
