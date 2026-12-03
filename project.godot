@@ -4,7 +4,7 @@
 ;
 ; Format:
 ;   [section] ; section goes between []
-;   param=value ; assign values to parameters
+;   param=value ; assign values to the parameters
 
 config_version=5
 
@@ -17,9 +17,9 @@ config/features=PackedStringArray("4.7")
 
 [display]
 
+window/size="960, 540"
+window/stretch/mode="canvas"
 window/stretch/scale_mode="integer"
-window/size=960
-,540window/stretch/mode="canvas"
 
 [physics]
 
