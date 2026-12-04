@@ -196,12 +196,22 @@ bogus cross-file type errors.
   (`unrecognized option '-opacity'`) and the command still exits 0, which is
   how a fully transparent tile got written. Use a palette colour
   (`-fill "$(get timber_dark)"`) for a half-tone line.
+- Vector draws (`ellipse`, `circle`, `polygon`) **antialias** in this build,
+  and `-define draw:vector-anti-aliasing=none` does not turn it off. Where the
+  curve crosses pixels that are already drawn, the edge colours leave the palette
+  (measured on the barrel head: one `ellipse` over the stave colours came back
+  with 20 distinct colours, none of them in the palette; over a transparent
+  canvas the same draw is clean, which is why the crops look fine). A round
+  form that has to stay palette-exact is stepped from one-pixel rows.
 - Helpers are strict: `speckle FILE N C1 C2 C3` needs all five arguments
   (`set -u` → `line 70: $5: unbound variable`, and nothing after that line runs).
   Pass three ramp colours and control subtlety with `N`.
 - `montage -geometry` must name the cell size of the **largest** input, so a
-  sheet with 32 and 64px art comes out as a 64px grid (`tiles_sheet_224x256.png`
-  for 23 tiles) and the filename stays a geometry assertion the loader checks.
+  sheet with 32 and 64px art comes out as a 64px grid (`tiles_sheet_256x192.png`
+  is 24 parts at 8 columns, `build_kit_sheet_224x128.png` is 14 parts at 7) and
+  the filename stays a geometry assertion the loader checks. The column count
+  moves with the part list: a multiple of it keeps the contact sheet's last row
+  from being ragged, which is where a reviewer compares baselines.
 - The manifest check asserts every declared tile exists, is non-blank
   (`%[mean] > 0`) and matches its declared size; a missing or blank tile fails
   the generator instead of showing up as a hole in a render.
@@ -315,9 +325,13 @@ submission only.
 - **47-tile water autotile set** for pond shores: ungenerated and unwired.
 - **Real art**: hand-corrected tiles, 4 directional walk rows
   (`characters[0].rows` + `frame_px` in the manifest already drive the loader),
-  the rest of the building kit (the patio's `floor_32x32` and `hearth_32x32`
-  are the first two parts to be stamped), and a grid-exact bitmap font for the
-  readout (~2.3k antialiased blend pixels remain). The gate posts already carry
+  the rest of the building kit. Every part the manifest now declares is
+  stamped: 24 tiles and all 14 kit parts, including the patio's `floor_32x32`,
+  `hearth_32x32`, the facade's two `window_32x32` cells and `barrel_32x32`;
+  growing the kit means drawing the part and stamping it, not adding a
+  declaration that nothing reads. A grid-exact bitmap font for the
+  readout is still open (~2.3k antialiased blend pixels remain). The gate posts
+  already carry
   `lantern_post_32x64` art with their light anchored in the glass; `sign_post`
   is a bed sign and carries no light. Sowing, watering, harvesting and clearing
   beds are implemented and asserted by the gate; the plant, item and cursor art
@@ -379,6 +393,40 @@ submission only.
   a back plate, two jambs, a grate and a stone pad: the first 32px attempt was a
   full stone block with a fire drawn inside, which read as "a wall box with a
   small fire in a window" at game scale.
+- A window is a **replacement for a wall cell**, exactly as the door is: `window_32x32`
+  carries the wall's own planks and seam positions behind its frame, because
+  glazing that drew only the glass would punch a hole in the facade and break
+  the plank rhythm a wall run depends on. The glazing row is the **middle**
+  wall row (`wall_rows[1]`), derived from the same list the wall rows come
+  from: the top row is under the eave shadow, the bottom row carries the door
+  and its threshold, and a corner cell carries the turn in the wall, where
+  glazing reads as a hole at the end of the house. One window either side of
+  the door column, so the facade is symmetric about it. The glass is one flat
+  `ink` colour with a **diagonal** sheen and two `lantern_amber` pixels low in
+  each lower pane: a filled pane of sky colour read as a blue panel, not glass
+  (measured in an 8x review crop), and the amber is the same colour the
+  `PointLight2D` uses, so the glass is the light source rather than a lamp drawn
+  inside it. Proven at cell (20,15) in a day capture: 190 `ink`, 26
+  `water_mid2`, 8 `lantern_amber`, 24 `chisel_hi` pixels - exactly the counts
+  the art draws - and the pane holds its light at night (0.99 day→night
+  ratio at the glass, 0.44 two cells away, 0.35 in the far field, which is
+  the unlit grade).
+- `barrel_32x32` leans against the wall's **right corner** on the wall's own
+  base row. A kept thing has to touch a building: the same prop in open ground
+  reads as a boulder (a barrel at 32px is a brown cylinder with no context).
+  Solid, because a prop walked through is a decal. It is also the only art
+  that uses `lit_plank`, the one palette colour nothing else drew.
+- The light pool's size is `min(MAX_LIGHTS, anchors)`, so it moves with the
+  layout: three anchors gave `pool=3`, the two windows make it `pool=5`.
+  `lights_lit` is the on-screen count and only changes with an on-screen anchor
+  (`lights_lit=3 pool=5` in BENCH is the benchmark camera not covering the
+  facade, not a dead light).
+- A worker's 96px cell spans rows `cell.y - 3 .. cell.y`, so an actor standing
+  on row 17 covers the wall rows 14..16. Per-cell colour counts on a wall row
+  must pick a cell with nothing in front of it, or the actor's `ink` outline is
+  counted as glass (measured: the window behind the worker read 199 `ink`
+  pixels and 3 of the 26 sheen pixels, the unobstructed one read the exact
+  art counts).
 - A hearth light is proven by ratio, not by eye: at `--phase 0.9` a 48x48
   patch's day→night brightness ratio is 0.91 at the fire, 0.45 two cells away
   and 0.35 in the far field, which is the unlit grade. Same `--at`, same framing.

@@ -529,6 +529,56 @@ magick -size "${T}x${T}" xc:none \
   -fill "$(get stone_shadow)" -draw "rectangle 10,21 10,29 rectangle 21,21 21,29 rectangle 0,30 31,31" \
   "$SB/props/hearth_32x32.png"
 
+# Window: a window is a *replacement* for a wall cell (same rule as the door), so
+# this part carries the wall's own planks and seam positions behind its frame -
+# glazing that drew only the glass would punch a hole in the facade and break the
+# plank rhythm the wall run depends on. Frame in timber, sill in the same stone
+# as the hearth pad, so the house reads as one building. The glass is one flat
+# colour (ink) with a diagonal sky sheen in the upper panes - a filled pane of
+# sky colour made it read as a blue panel, not glass - and two amber pixels low
+# in the lower panes: the amber is the same colour the PointLight2D uses, which
+# is the rule the lantern glass and the hearth firebox already follow.
+magick -size "${T}x${T}" xc:none \
+  -fill "$(get timber_mid)" -draw "rectangle 0,0 31,31" \
+  -fill "$(get timber_dark)" -draw "rectangle 0,0 0,31 rectangle 8,0 8,31 rectangle 24,0 24,31" \
+  -fill "$(get worked_wood)" -draw "rectangle 1,0 7,0 rectangle 9,0 15,0 rectangle 25,0 31,0" \
+  -fill "$(get timber_shadow)" -draw "rectangle 0,31 31,31" \
+  -fill "$(get timber_shadow)" -draw "rectangle 5,4 26,26" \
+  -fill "$(get timber_dark)" -draw "rectangle 6,5 25,25" \
+  -fill "$(get worked_wood)" -draw "rectangle 6,5 25,5 rectangle 6,6 6,24" \
+  -fill "$(get ink)" -draw "rectangle 8,7 23,24" \
+  -fill "$(get water_mid2)" -draw "rectangle 9,8 11,10 rectangle 12,11 13,12 rectangle 17,8 19,10 rectangle 20,11 21,12" \
+  -fill "$(get timber_dark)" -draw "rectangle 15,7 16,24 rectangle 8,14 23,15" \
+  -fill "$(get lantern_amber)" -draw "rectangle 9,20 10,21 rectangle 21,20 22,21" \
+  -fill "$(get stone_mid)" -draw "rectangle 4,25 27,26 rectangle 5,27 26,28" \
+  -fill "$(get chisel_hi)" -draw "rectangle 4,25 27,25" \
+  -fill "$(get stone_shadow)" -draw "rectangle 5,28 26,28" \
+  "$SB/props/window_32x32.png"
+
+# Barrel: a thing the farm keeps, and the only prop that uses lit_plank, the one
+# palette colour nothing else drew. Staves run to the ground line, hoops are two
+# dark rows, and the head is the largest light mass so its outline reads as an
+# opening seen from this 3/4 height. First pass drew a plain brown cylinder with
+# no stave lines and it read as a boulder at 32px. The head is stepped by hand
+# from one-pixel rows instead of an `ellipse`: this ImageMagick antialiases its
+# vector draws, `-define draw:vector-anti-aliasing=none` does not turn that off,
+# and where the curve crossed the stave colours the edge came back as 20 distinct
+# colours, none of them in the palette. A stepped head stays palette-exact and
+# still reads as a round barrel at 32px.
+magick -size "${T}x${T}" xc:none \
+  -fill "$(get timber_shadow)" -draw "rectangle 6,8 25,31" \
+  -fill "$(get timber_mid)" -draw "rectangle 7,9 24,30" \
+  -fill "$(get timber_dark)" -draw "rectangle 10,9 10,30 rectangle 15,9 15,30 rectangle 20,9 20,30" \
+  -fill "$(get timber_shadow)" -draw "rectangle 23,9 24,30" \
+  -fill "$(get timber_light)" -draw "rectangle 8,18 9,21" \
+  -fill "$(get timber_dark)" -draw "rectangle 7,15 24,16 rectangle 7,24 24,25" \
+  -fill "$(get timber_light)" -draw "rectangle 7,14 24,14 rectangle 7,23 24,23" \
+  -fill "$(get timber_dark)" -draw "rectangle 12,4 20,4 rectangle 9,5 23,5 rectangle 8,6 24,6 rectangle 7,7 25,10 rectangle 8,11 24,11 rectangle 12,12 20,12" \
+  -fill "$(get lit_plank)" -draw "rectangle 12,5 20,5 rectangle 10,6 22,6 rectangle 9,7 23,8 rectangle 10,9 22,9 rectangle 12,10 20,10" \
+  -fill "$(get timber_mid)" -draw "rectangle 13,7 14,7 rectangle 18,8 19,8" \
+  -fill "$(get timber_shadow)" -draw "rectangle 7,31 24,31" \
+  "$SB/props/barrel_32x32.png"
+
 # ---------- crops: 6 growth stages per crop, so the farm reads as time passing ----------
 for crop in wheat tomato gourd; do
   mkdir -p "$SB/crops/$crop"
@@ -728,16 +778,17 @@ montage_geom "$SB/tiles/tiles_sheet" 8 \
     "$SB/tiles/fence_segment.png" "$SB/tiles/fence_segment_v.png" "$SB/tiles/fence_post.png" \
     "$SB/tiles/fence_post_v.png" "$SB/tiles/hedge.png" "$SB/tiles/stone_small.png" "$SB/tiles/monolith_32x64.png" \
     "$SB/tiles/floor_32x32.png"
-# 6 columns: the sheet lists exactly the parts the manifest declares, and a
+# 7 columns: the sheet lists exactly the parts the manifest declares, and a
 # multiple of the column count means the contact sheet has no ragged last row.
-# Two review rows of 6 is where a reviewer compares baselines; a 13-part kit
+# Two review rows of 7 is where a reviewer compares baselines; a 13-part kit
 # left a row of one, which is why the count moves with the list.
-montage_geom "$SB/props/build_kit_sheet" 6 \
+montage_geom "$SB/props/build_kit_sheet" 7 \
     "$SB/props/wall_straight.png" "$SB/props/wall_corner_left.png" "$SB/props/wall_corner_right.png" \
     "$SB/props/roof_ridge.png" "$SB/props/roof_eave.png" "$SB/props/sign_post.png" \
     "$SB/props/roof_gable_left_32x64.png" "$SB/props/roof_gable_right_32x64.png" \
     "$SB/props/door_32x64.png" "$SB/props/chimney_32x64.png" "$SB/props/lantern_post_32x64.png" \
-    "$SB/props/hearth_32x32.png"
+    "$SB/props/hearth_32x32.png" \
+    "$SB/props/window_32x32.png" "$SB/props/barrel_32x32.png"
 else
   # no montage: a single row is less convenient to review, but it is still
   # grid-exact, and both paths name the sheet from the geometry that came out.
@@ -835,9 +886,9 @@ cat > "$SB/manifest.json" <<JSON
     { "name": "walls",       "dir": "tiles", "tiles": ["fence_segment","fence_segment_v","fence_post","fence_post_v","hedge","stone_small","monolith_32x64"],
       "y_sort": true, "sort_y": "sprite bottom edge",
       "note": "fence_segment carries horizontal rails (a run along the row), fence_segment_v vertical rails (a run down a column), fence_post/fence_post_v the heavy upright for a row run and a column run; every post tile carries its own rails, so the outline stays continuous through turns, gate jambs and posts" },
-    { "name": "build_kit",   "dir": "props", "tiles": ["wall_straight","wall_corner_left","wall_corner_right","roof_ridge","roof_eave","roof_gable_left_32x64","roof_gable_right_32x64","sign_post","lantern_post_32x64","door_32x64","chimney_32x64","hearth_32x32"],
+    { "name": "build_kit",   "dir": "props", "tiles": ["wall_straight","wall_corner_left","wall_corner_right","roof_ridge","roof_eave","roof_gable_left_32x64","roof_gable_right_32x64","sign_post","lantern_post_32x64","door_32x64","chimney_32x64","hearth_32x32","window_32x32","barrel_32x32"],
       "y_sort": true, "snap_to_grid": true,
-      "note": "hearth_32x32 is the open fire on the patio: 32px so its base sits on the ground line, and the light anchor points at its firebox, not its middle" },
+      "note": "hearth_32x32 is the open fire on the patio: 32px so its base sits on the ground line, and the light anchor points at its firebox, not its middle. window_32x32 replaces a wall cell and carries the wall's planks behind the frame; its anchor is the glass centre. barrel_32x32 is a kept thing, stamped against a wall, never in open ground" },
     { "name": "crops",       "dir": "crops", "sets": ["wheat_6stage_192x48","tomato_6stage_192x48","gourd_6stage_192x48","moonlily_6stage_192x48","bone_stalk_6stage_192x48"],
       "frames": 6, "frame_px": [32, 48], "frame": "growth_stage 0..5",
       "species_note": "phase=day grows and may be sown only while the sky is up, phase=night only after the grade comes in; yield=self means the plant's own head, otherwise the names come from this manifest's harvest layer items list. The day trio deliberately shares one 18s cadence so a beds capture still diffs to zero against the previous run; per-crop timings are a tuning pass.",

@@ -261,6 +261,22 @@ func _author_cottage() -> void:
 			# A closed building blocks its whole footprint. An actor that reaches
 			# a cell under the roof otherwise reads as standing on top of it.
 			_stamp(build_kit, Vector2i(x, row), "build_kit", tile, true)
+	# The glazing row is the middle wall row, derived from the same list the
+	# wall rows come from. The top row is under the eave shadow, the bottom
+	# row is where the door and its threshold are, and a corner cell carries
+	# the turn in the wall: glazing there reads as a hole at the end of the
+	# house. One window either side of the door column.
+	var glazing_row: int = wall_rows[1]
+	for offset in [-2, 2]:
+		var pane := Vector2i(GATE_X + offset, glazing_row)
+		# A window replaces the wall cell it sits on, exactly as the door does,
+		# so the part carries the wall's own planks around its frame and glazing
+		# cannot put a hole in the facade.
+		_stamp(build_kit, pane, "build_kit", "window_32x32", true)
+		# The glass is the light source: the anchor sits at the centre of the
+		# panes, half a tile above the cell's base line - the same rule as the
+		# lantern glass and the hearth firebox, never the middle of the prop.
+		light_anchors.append(Grid.feet_px(pane) + Vector2(0, -16))
 	for x in range(left - 1, right + 2):
 		# Both roof rows fill their whole cell: the pass that "floated" had a
 		# ridge tile with ten transparent rows on top and an eave that was only a
@@ -301,6 +317,11 @@ func _author_cottage() -> void:
 	var hearth_cell := Vector2i(PORCH.end.x - 1, PORCH.position.y)
 	_stamp(build_kit, hearth_cell, "build_kit", "hearth_32x32", true)
 	light_anchors.append(Grid.feet_px(hearth_cell) + Vector2(0, -20))
+	# A barrel is a thing the farm keeps, so it leans against the building: the
+	# cell just east of the wall's right corner, on the wall's own base row.
+	# Out in the open the same prop reads as a brown rock. Solid, because a prop
+	# you walk through is a decal.
+	_stamp(build_kit, Vector2i(right + 1, base), "build_kit", "barrel_32x32", true)
 	var gate_posts: Array[int] = [GATE_X - 2, GATE_X + 2]
 	for post in gate_posts:
 		var cell := Vector2i(post, FARMSTEAD.end.y - 1)
