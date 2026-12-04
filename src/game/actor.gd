@@ -54,7 +54,28 @@ func _face(wanted: Vector2) -> void:
 	# looks is not. A sheet with three rows mirrors the fourth, and the aim still
 	# follows the direction the player pressed, so the two are recorded apart.
 	facing_name = intended
-	var facing := intended
+	_show_row(intended)
+
+
+func turn_to(row_name: String) -> void:
+	# Stand still and look: the aim ray and the sprite both follow the name.
+	# Split out because _physics_process only calls _face when a key is held, so
+	# `--facing up` on a headless capture used to aim the verbs while the figure
+	# kept drawing the down row - the four art rows were invisible to a shot.
+	assert(_row_for.has(row_name), "facing= must name a row the sheet has")
+	facing_name = row_name
+	_show_row(row_name)
+
+
+# Applies the row to the node: the band, and the mirror when the sheet only has
+# one of a horizontal pair. Setting the frame here, not only in the idle branch
+# of `_physics_process`, keeps "the drawn frame always belongs to the row that
+# is showing" an invariant instead of an order dependency - the gate asserts it,
+# and a turn that lands without a following physics step used to leave the old
+# band drawn while `flip_h` and the aim ray had already moved.
+func _show_row(requested: String) -> void:
+	var facing := requested
+	flip_h = false
 	if not _row_for.has(facing):
 		# Only a sheet missing this row mirrors its opposite, and only a
 		# horizontal pair mirrors cleanly: four rows means no mirroring at all,
@@ -65,9 +86,28 @@ func _face(wanted: Vector2) -> void:
 		else:
 			facing = mirrored
 			flip_h = true
-	else:
-		flip_h = false
 	_dir_row = int(_row_for.get(facing, 0))
+	frame = _dir_row * hframes
+
+
+func row_names() -> Array:
+	# The facing rows the sheet actually has, in manifest order. FarmWork and
+	# the gate iterate this instead of hardcoding a direction list, the same rule
+	# the loader follows for frame counts.
+	return _row_for.keys()
+
+
+func lamp_glass() -> Vector2:
+	# Where the lamp's glass sits inside the drawn cell, relative to the node
+	# (which IS the feet): the frame's top-left is node + (-48, -96), and the
+	# art puts the glass at columns 61..69, rows 57..63 - so its centre is
+	# (+17, -36). A row whose image reads left-facing puts it on the other hand:
+	# the sheet's `left` row is mirrored art, and `flip_h` mirrors it at runtime.
+	var mirrored := flip_h
+	var left_row := int(_row_for.get("left", -1))
+	if left_row >= 0 and _dir_row == left_row:
+		mirrored = not mirrored
+	return Vector2(-18.0, -36.0) if mirrored else Vector2(17.0, -36.0)
 
 
 func _facing_name(wanted: Vector2) -> String:

@@ -22,6 +22,20 @@ world state every time. `--place x,y --facing <row name>` stands the player
 where a capture needs a worker and points them at something: a headless run has
 no keyboard, so a shot that is meant to show the aim cursor has to say so.
 
+**A still run always draws the sheet's frame 0.** `Actor._physics_process` takes
+its idle branch when no key is held, and a headless run never holds one, so
+`--facing right` selects the row and the frame stays 0. Two captures of the same
+standing worker at different `--at` are therefore identical (measured: the 96x96
+cell at `--at 60` and at `--at 75` differ at 0 px). The walk cycle itself is
+asserted by the gate, never shown by a still.
+
+**`--place` moves the actor, not the frame.** The camera is clamped by its own
+`limit_*` bounds, so for a window larger than the 1536x1088 world the view centre
+pins to world (768,582) whatever `--place` says: `--place 30,27` and `--place 44,27`
+came back pixel-identical while the actor was drawing nothing, which is what made
+that bug look like a framing problem. Two runs that differ only in `place=` are
+not a regression pair for anything outside the actor's own cell.
+
 **Runs are seeded.** `_ready()` calls `seed(1)` before anything is built unless
 `seed=N` is passed, because the crop growth timers and the lantern flicker draw
 from the global RNG. Two runs with the same `--at`/`--phase` are therefore
@@ -323,9 +337,10 @@ submission only.
   960x540 does not obviously fit the frame budget. Left as a measurement, not
   implemented. Measure before adopting; `CanvasModulate` is the current path.
 - **47-tile water autotile set** for pond shores: ungenerated and unwired.
-- **Real art**: hand-corrected tiles, 4 directional walk rows
-  (`characters[0].rows` + `frame_px` in the manifest already drive the loader),
-  the rest of the building kit. Every part the manifest now declares is
+- **Real art**: hand-corrected tiles and the rest of the building kit. The 4
+  directional walk rows are drawn now (`characters[0].rows` + `frame_px` in the
+  manifest drive the loader, and the figure is palette-exact in a capture), but
+  that drawing is generator output, not hand art. Every part the manifest now declares is
   stamped: 24 tiles and all 14 kit parts, including the patio's `floor_32x32`,
   `hearth_32x32`, the facade's two `window_32x32` cells and `barrel_32x32`;
   growing the kit means drawing the part and stamping it, not adding a
@@ -410,29 +425,71 @@ submission only.
   `water_mid2`, 8 `lantern_amber`, 24 `chisel_hi` pixels - exactly the counts
   the art draws - and the pane holds its light at night (0.99 day→night
   ratio at the glass, 0.44 two cells away, 0.35 in the far field, which is
-  the unlit grade).
+  the unlit grade). Re-measured with a worker standing on the deck at (24,17):
+  the unobstructed window still reads those counts exactly, because the pool
+  lights nothing by day - see the light-pool bullet.
 - `barrel_32x32` leans against the wall's **right corner** on the wall's own
   base row. A kept thing has to touch a building: the same prop in open ground
   reads as a boulder (a barrel at 32px is a brown cylinder with no context).
   Solid, because a prop walked through is a decal. It is also the only art
   that uses `lit_plank`, the one palette colour nothing else drew.
-- The light pool's size is `min(MAX_LIGHTS, anchors)`, so it moves with the
-  layout: three anchors gave `pool=3`, the two windows make it `pool=5`.
-  `lights_lit` is the on-screen count and only changes with an on-screen anchor
-  (`lights_lit=3 pool=5` in BENCH is the benchmark camera not covering the
-  facade, not a dead light).
+- The light pool's size is `min(MAX_LIGHTS, anchors + 1)`: one slot is reserved
+  for the lamp the actor carries (`DayNight.follow(actor)`), so the pool is
+  `pool=6` now that there are five fixed anchors. That slot re-reads
+  `_mover.position + _mover.lamp_glass()` every frame and is culled by the same
+  test as everything else - one pool slot, no allocation, and the offset comes
+  from the actor because which hand holds the glass follows the drawn row.
+  `lights_lit` is the on-screen count *while the sky is dark*: the pool has a
+  second gate, `darkness > 0.0`. A lantern does not burn at noon, and an
+  enabled light lifts every pixel in its radius by ~5% even at `--phase 0.1`,
+  which turned a whole capture into blends and made per-cell counts disagree with
+  the art for reasons that had nothing to do with the art (measured: `ink` came
+  back `#0e1013` and `lantern_amber` `#ffc360`). `lights_lit=4` in BENCH is the
+  benchmark camera at night; a day capture's `lights_lit` is 0 by construction.
 - A worker's 96px cell spans rows `cell.y - 3 .. cell.y`, so an actor standing
   on row 17 covers the wall rows 14..16. Per-cell colour counts on a wall row
   must pick a cell with nothing in front of it, or the actor's `ink` outline is
   counted as glass (measured: the window behind the worker read 199 `ink`
   pixels and 3 of the 26 sheen pixels, the unobstructed one read the exact
   art counts).
-- A hearth light is proven by ratio, not by eye: at `--phase 0.9` a 48x48
-  patch's day→night brightness ratio is 0.91 at the fire, 0.45 two cells away
-  and 0.35 in the far field, which is the unlit grade. Same `--at`, same framing.
+- A hearth light is proven by ratio, not by eye: same `--at`, same framing, a
+  day and a night capture, and the mean grey of a 96x96 crop is compared
+  (`-colorspace Gray -resize 1x1! -depth 8 txt:`, then parse the one value -
+  `%[fx.mean]` is not a usable format here). Measured: night/day is **1.04** on
+  the hearth cell (26,17), **0.35** two cells east, **0.34** in the far field.
+  A lit cell keeps its brightness; the field falls to the grade.
 - `--place 24,17 --facing down` is the patio framing: a worker on the boards
   with the fire at their right and the wall above it (that run's offset was
-  `(177,-74)`). The hearth is in the capture at world `(832,544)`.
+  `(177,-74)`; the same framing measured later came back `(177,-76)`, so read the
+  offset off the run you are holding, as always). The hearth is in the capture
+  at world `(832,544)`.
+- The actor is proven in the render by **frame identity**, not by eye. Crop the
+  capture at the actor's cell (`png x = cell.x*32 - 32 + offset.x`, `y = cell.y*32
+  - 64 + offset.y`, 96x96) and compare it with every 96x96 cell of the walk
+  sheet. Measured at `--place 12,12 --facing right`: the crop matches the `right`
+  row and only that row, and the `down`/`left` captures match only their own
+  rows - `--facing` really swaps the drawn art. 1977 opaque sheet pixels in the
+  crop, 0 outside the palette.
+- Which frame matched is the match with the **largest painted set**. A frame
+  painting fewer pixels also "matches", because only its own pixels are checked:
+  `right f0` (1977 px) and `right f3` (1897 px) both matched and the two differ
+  at exactly 80 leg pixels, so the drawn frame is the 1977-px one. State the
+  painted-set size next to a match or the claim is ambiguous.
+- A walk cycle whose frames repeat is invisible in a contact sheet, so the
+  **generator** asserts it: each row's 6 cells are hashed and a repeat fails the
+  run. The first stride table (`STRIDE=(0 4 7 4 0 -4)`, `BOB=(0 -1 -2 -1 0 -1)`)
+  made the `down` row's frames 0/4 and 1/3 byte-identical - 6 slots, 4 distinct
+  pictures, and the walk stutters. `STRIDE=(1 4 7 -1 -4 -7)` / `BOB=(0 -1 -2 0
+  -1 -2)` gives every frame a unique (split, drop) pair, and the body is lowest
+  exactly where the legs are furthest apart. Verified: 24 cells, 24 distinct
+  hashes.
+- The gate asserts what a still cannot show (`FarmWork.self_test`): `turn_to`
+  each row name puts the sprite on that row's frame band, four rows select four
+  different bands, standing still holds frame 0, and `_advance_anim` steps all 6
+  frames without repeating one. `_show_row` now also sets
+  `frame = _dir_row * hframes`, so "the drawn frame belongs to the row that is
+  showing" is an invariant of the node rather than an ordering accident - that is
+  the defect the band assertion found.
 
 - Day/night is a grade plus a **moonlift on the water layer only**. Multiplying
   everything by `GRADE_NIGHT` puts `water_mid` and `grass_mid` both near 20/8-bit,
@@ -504,5 +561,9 @@ submission only.
 - The readout uses the theme's built-in font: glyph cores come back as pure
   `parchment`, edges as antialiased blends, so it is legible in a capture without
   being pixel-art type. A grid-exact bitmap font is not authored yet.
-- The character sheet is placeholder work (4 direction rows × 6 frames exist
-  as geometry; the drawing is not real art yet).
+- The character is a drawn figure now: 4 rows × 6 frames, every cell distinct,
+  palette-exact in the render (0 off-palette opaque pixels, 0 half-alpha edges).
+  What is still open is craft, not structure: no separate idle pose (standing
+  reuses stride frame 0), one pose per direction with no secondary action (no
+  watering or reaping frames), and no shading beyond the three-tone ramp the
+  palette allows. A real pass would draw those, not redraw the sheet's geometry.

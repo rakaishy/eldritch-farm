@@ -398,6 +398,34 @@ func self_test() -> PackedStringArray:
 		fails.append("uprooting a plant failed")
 	elif field.index_at(plot[1]) >= 0:
 		fails.append("uprooting left the cell occupied")
+	# --- the walk cycle ------------------------------------------------------
+	# A capture cannot show any of this: a headless run holds no key, so
+	# `_physics_process` always takes its idle branch, and every still frame draws
+	# frame 0 of one row. The row bands, the idle pose and the stride cycle are
+	# therefore asserted here rather than shown in a shot.
+	var rows := actor.row_names()
+	if rows.size() < 4:
+		fails.append("the walk sheet has fewer than four facing rows")
+	var bands := {}
+	for row_name in rows:
+		actor.turn_to(String(row_name))
+		if actor.frame % actor.hframes != 0:
+			fails.append("turning to a row left the sprite mid-stride")
+		bands[int(actor.frame / actor.hframes)] = true
+	if bands.size() != rows.size():
+		fails.append("two facing rows select the same sprite row")
+	actor._physics_process(0.0)
+	if actor.frame % actor.hframes != 0:
+		fails.append("standing still does not hold the idle frame")
+	var steps := {}
+	for index in actor.hframes:
+		actor._advance_anim(1.0 / Actor.ANIM_FPS)
+		var step := actor.frame % actor.hframes
+		if step < 0 or step >= actor.hframes:
+			fails.append("the walk cycle left its own frame band")
+		steps[step] = true
+	if steps.size() != actor.hframes:
+		fails.append("the walk cycle repeats a frame while walking")
 	actor.position = pose
 	actor.facing_name = facing
 	cycle.phase = was_phase

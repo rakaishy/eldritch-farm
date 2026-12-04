@@ -122,6 +122,22 @@ newtile() {
   magick -size "${T}x${T}" "xc:$1" "$SB/tiles/$2.png"
 }
 
+oval() { # $1 cx $2 cy $3 rx $4 ry: a filled ellipse stepped into one-pixel
+  # rows of rectangles. Print-only, so command substitution is safe here (unlike
+  # rnd_below, which carries RNG state). Vector `ellipse` antialiases in this
+  # build and the AA-off define does nothing, so a round form that has to stay
+  # palette-exact can only be stepped.
+  local cx="$1" cy="$2" rx="$3" ry="$4" dy t s hw out=""
+  for ((dy = -ry; dy <= ry; dy++)); do
+    t=$(( (ry - dy) * (ry + dy) )) # ry^2 - dy^2, both factors stay >= 0
+    s=0
+    while [ $(( (s + 1) * (s + 1) )) -le "$t" ]; do s=$((s + 1)); done
+    hw=$(( rx * s / ry ))
+    out+="rectangle $((cx - hw)),$((cy + dy)) $((cx + hw)),$((cy + dy)) "
+  done
+  printf '%s\n' "${out% }"
+}
+
 # ---------- ground: three grass variants so the tiling never reads as a repeat ----------
 for v in 0 1 2; do
   case $v in
@@ -669,63 +685,112 @@ rm -f "$SB"/crops/item_*.png
 FRAMES=6
 ROWS=(down up right left)
 # Six hand positions, stepped: the code picks a frame, it never interpolates one.
-STRIDE=(0 4 7 4 0 -4) # leg split, px
-BOB=(0 -1 -2 -1 0 -1) # the body drops through the contact frames
+# The stride walks through contact twice and legs-together twice, so the cycle
+# has period 6. The first version (0 4 7 4 0 -1 etc.) put the same leg split and
+# the same body drop on frames 0/4 and 1/3, and the rendered walk visibly
+# stuttered - measured, not assumed: the six 96x96 cells of the `down` row hashed
+# to four distinct values. Each frame now has a unique (split, drop) pair, and
+# the body is lowest exactly where the legs are furthest apart.
+STRIDE=(1 4 7 -1 -4 -7) # leg split, px
+BOB=(0 -1 -2 0 -1 -2) # the body drops through the contact frames
 
 C_ink=$(get ink)
 C_body=$(get timber_mid)
 C_body_dark=$(get timber_dark)
 C_body_light=$(get worked_wood)
 C_skin=$(get bone)
-C_apron=$(get parchment)
+# The apron is leather, not cloth: skin (#d7cdb4) and the parchment apron
+# (#e9e2cf) are one value apart, so the worker read as a bright sheet on a
+# hooded body. See the readability note in figure().
+C_apron=$(get worked_wood)
+C_apron_dark=$(get timber_dark)
 C_lamp=$(get lantern_amber)
 
 figure() { # $1 row, $2 frame. "left" is mirrored from "right": a flip is a
   # transform, and mirroring twice (art and code) is what makes a walk cycle
   # look wrong, so only the art is allowed to mirror.
+  #
+  # Readability rules this pass holds to, because the first version failed them
+  # at game scale: the face is the only pale mass on the figure (skin and a
+  # parchment apron are one value apart - #d7cdb4 against #e9e2cf - and the
+  # worker read as a hooded body with one bright sheet on it); eyes are ink,
+  # 3x3 rather than 2x2, because an eye that small is invisible against a 23px
+  # face; the hat band stops above the eyes (a band drawn over the eye row
+  # hid the profile eye completely); the lantern glass is 7x7 with a dark cap
+  # and base, because a 13x15 amber block is half the body's height and reads
+  # as a fire the worker is holding rather than a lamp.
+  #
+  # Nothing here uses a vector curve. The sheet built from roundrectangles and
+  # ellipses carried 2832 pixels outside the palette out of 55104 drawn (1056
+  # opaque blends plus 1776 half-alpha edge pixels, in 101 colours): the actor
+  # got a soft halo over the grass. With rectangles and `oval` the sheet is
+  # palette-exact, which is what the rest of the art already is.
   local row="$1" f="$2" out bob stride
   out="$SB/characters/${row}_f${f}.png"
   bob=${BOB[f]}
   stride=${STRIDE[f]}
   local -a a=( -size "${CELL}x${CELL}" xc:none )
-  # the shadow stays pinned at the baseline while the body bobs over it
-  a+=( -fill "$C_ink" -draw "rectangle 24,94 72,95" )
+  # The shadow stays pinned at the baseline while the body bobs over it. One
+  # row of ink under the feet: a two-row shadow swamps a 96px figure.
+  a+=( -fill "$C_ink" -draw "rectangle 26,94 70,94" )
   case "$row" in
     down | up)
-      a+=( -fill "$C_body_dark" -draw "rectangle $((36 - stride)),74 $((44 - stride)),94 rectangle $((52 + stride)),74 $((60 + stride)),94" )
-      a+=( -fill "$C_body" -draw "roundrectangle 32,$((28 + bob)) 64,74 6,6" )
-      a+=( -fill "$C_body_dark" -draw "roundrectangle 34,$((30 + bob)) 62,$((42 + bob)) 5,5" )
-      a+=( -fill "$C_skin" -draw "ellipse 48,$((20 + bob)) 11,12 0,360" )
+      a+=( -fill "$C_body_dark" -draw "rectangle $((36 - stride)),74 $((44 - stride)),93 rectangle $((52 + stride)),74 $((60 + stride)),93" )
+      a+=( -fill "$C_body" -draw "rectangle 36,$((28 + bob)) 60,$((31 + bob)) rectangle 32,$((32 + bob)) 64,73" )
+      a+=( -fill "$C_body_dark" -draw "rectangle 32,71 64,73" )
+      a+=( -fill "$C_skin" -draw "$(oval 48 "$((20 + bob))" 11 12)" )
       ;;
     right)
-      a+=( -fill "$C_body_dark" -draw "rectangle $((44 - stride)),74 $((52 - stride)),94 rectangle $((48 + stride)),74 $((56 + stride)),94" )
-      a+=( -fill "$C_body" -draw "roundrectangle 36,$((28 + bob)) 60,74 6,6" )
-      a+=( -fill "$C_skin" -draw "ellipse 50,$((20 + bob)) 10,12 0,360" )
+      a+=( -fill "$C_body_dark" -draw "rectangle $((44 - stride)),74 $((52 - stride)),93 rectangle $((48 + stride)),74 $((56 + stride)),93" )
+      a+=( -fill "$C_body" -draw "rectangle 38,$((28 + bob)) 58,$((31 + bob)) rectangle 36,$((32 + bob)) 60,73" )
+      a+=( -fill "$C_body_dark" -draw "rectangle 36,71 60,73" )
+      a+=( -fill "$C_skin" -draw "$(oval 48 "$((20 + bob))" 10 12)" )
       ;;
   esac
   case "$row" in
     down)
-      a+=( -fill "$C_apron" -draw "rectangle 40,$((40 + bob)) 56,$((64 + bob))" ) # bib: the front
-      a+=( -fill "$C_ink" -draw "roundrectangle 38,$((9 + bob)) 58,$((18 + bob)) 5,5" )
-      a+=( -fill "$C_apron" -draw "rectangle 42,$((19 + bob)) 45,$((22 + bob)) rectangle 51,$((19 + bob)) 54,$((22 + bob))" )
+      # A hat is three stepped rows plus a brim one pixel wider than the head
+      # at that height, so the brim reads as a brim and not as a band.
+      a+=( -fill "$C_ink" -draw "rectangle 41,$((8 + bob)) 55,$((9 + bob)) rectangle 39,$((10 + bob)) 57,$((13 + bob)) rectangle 38,$((14 + bob)) 58,$((16 + bob))" )
+      a+=( -fill "$C_ink" -draw "rectangle 42,$((17 + bob)) 44,$((19 + bob)) rectangle 51,$((17 + bob)) 53,$((19 + bob))" )
+      # leather apron: bib, two straps over the shoulders, dark waist band
+      a+=( -fill "$C_apron" -draw "rectangle 42,$((33 + bob)) 45,$((39 + bob)) rectangle 50,$((33 + bob)) 53,$((39 + bob)) rectangle 40,$((40 + bob)) 56,64" )
+      a+=( -fill "$C_apron_dark" -draw "rectangle 40,$((40 + bob)) 56,$((41 + bob)) rectangle 40,$((62 + bob)) 56,64" )
       ;;
     up)
-      a+=( -fill "$C_ink" -draw "roundrectangle 37,$((8 + bob)) 59,$((30 + bob)) 8,8" ) # hood: the back
-      a+=( -fill "$C_apron" -draw "rectangle 41,$((40 + bob)) 45,$((62 + bob)) rectangle 51,$((40 + bob)) 55,$((62 + bob))" )
+      # From behind the hood carries the head, and what says "apron" is the
+      # waist tie with its knot, the two straps, not a bib.
+      a+=( -fill "$C_ink" -draw "$(oval 48 "$((20 + bob))" 12 13) rectangle 36,$((30 + bob)) 60,$((32 + bob))" )
+      a+=( -fill "$C_apron" -draw "rectangle 38,$((33 + bob)) 41,46 rectangle 54,$((33 + bob)) 57,46 rectangle 34,$((46 + bob)) 62,$((49 + bob))" )
+      a+=( -fill "$C_apron_dark" -draw "rectangle 34,$((49 + bob)) 62,$((49 + bob)) rectangle 46,$((46 + bob)) 49,$((48 + bob))" )
       ;;
     right)
-      a+=( -fill "$C_ink" -draw "roundrectangle 40,$((9 + bob)) 60,$((22 + bob)) 6,6" )
-      a+=( -fill "$C_apron" -draw "rectangle 54,$((19 + bob)) 57,$((22 + bob))" ) # one eye, in profile
+      # In profile the brim runs forward of the face, which is what sells the
+      # turn; the eye sits ahead of it, never under it.
+      a+=( -fill "$C_ink" -draw "rectangle 41,$((8 + bob)) 55,$((9 + bob)) rectangle 39,$((10 + bob)) 57,$((13 + bob)) rectangle 38,$((14 + bob)) 62,$((16 + bob))" )
+      a+=( -fill "$C_ink" -draw "rectangle 54,$((17 + bob)) 56,$((19 + bob))" )
+      # the apron hangs at the front of the body, so the front edge is bright
+      a+=( -fill "$C_apron" -draw "rectangle 51,$((40 + bob)) 59,64" )
+      a+=( -fill "$C_apron_dark" -draw "rectangle 51,$((62 + bob)) 59,64" )
       ;;
   esac
+  # The lamp: dark cap and base, one flat 7x7 amber glass, in the colour the
+  # PointLight2D already uses. Held in the near hand, so down/up carry it at the
+  # screen's right and the profile carries it ahead of the chest.
   case "$row" in
     down | up)
-      a+=( -fill "$C_body_light" -draw "rectangle 62,$((34 + bob)) 66,$((52 + bob))" )
-      a+=( -fill "$C_lamp" -draw "roundrectangle 60,$((50 + bob)) 72,$((64 + bob)) 3,3" )
+      a+=( -fill "$C_body" -draw "rectangle 62,$((34 + bob)) 67,$((50 + bob))" )
+      a+=( -fill "$C_apron" -draw "rectangle 61,$((50 + bob)) 68,$((52 + bob))" )
+      a+=( -fill "$C_skin" -draw "rectangle 62,$((52 + bob)) 67,$((55 + bob))" )
+      a+=( -fill "$C_body_dark" -draw "rectangle 61,$((55 + bob)) 69,$((56 + bob)) rectangle 61,$((64 + bob)) 69,$((65 + bob))" )
+      a+=( -fill "$C_lamp" -draw "rectangle 62,$((57 + bob)) 68,$((63 + bob))" )
       ;;
     right)
-      a+=( -fill "$C_body_light" -draw "rectangle 56,$((34 + bob)) 60,$((52 + bob))" )
-      a+=( -fill "$C_lamp" -draw "roundrectangle 58,$((48 + bob)) 70,$((62 + bob)) 3,3" )
+      a+=( -fill "$C_body" -draw "rectangle 54,$((34 + bob)) 60,$((50 + bob))" )
+      a+=( -fill "$C_apron" -draw "rectangle 53,$((50 + bob)) 61,$((52 + bob))" )
+      a+=( -fill "$C_skin" -draw "rectangle 56,$((52 + bob)) 63,$((55 + bob))" )
+      a+=( -fill "$C_body_dark" -draw "rectangle 60,$((55 + bob)) 70,$((56 + bob)) rectangle 60,$((64 + bob)) 70,$((65 + bob))" )
+      a+=( -fill "$C_lamp" -draw "rectangle 61,$((57 + bob)) 69,$((63 + bob))" )
       ;;
   esac
   magick "${a[@]}" "$out"
@@ -733,6 +798,21 @@ figure() { # $1 row, $2 frame. "left" is mirrored from "right": a flip is a
 
 for row in down up right; do
   for f in $(seq 0 $((FRAMES - 1))); do figure "$row" "$f"; done
+  # Every frame of a row must be a different picture. A repeated frame is
+  # invisible in a contact sheet and unmistakable the moment the figure walks:
+  # with the first stride table (0 4 7 4 0 -4) frames 0/4 and 1/3 came out byte
+  # identical, and the walk visibly stuttered. The hash loop is cheap and it is
+  # the only place that can catch it.
+  seen=""
+  for f in $(seq 0 $((FRAMES - 1))); do
+    hash=$(md5sum < "$SB/characters/${row}_f${f}.png" | cut -c1-12)
+    case " $seen " in *" $hash "*)
+      echo "walk cycle FAILED: the $row row repeats a frame (f$f)"
+      exit 1
+      ;;
+    esac
+    seen="$seen $hash"
+  done
   magick "$SB"/characters/${row}_f?.png +append "$SB/characters/row_${row}.png"
   rm -f "$SB"/characters/"${row}"_f?.png
 done

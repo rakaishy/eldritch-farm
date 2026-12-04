@@ -67,8 +67,15 @@ func _ready() -> void:
 		var parts: PackedStringArray = place.split(",")
 		assert(parts.size() == 2, "place= expects x,y")
 		actor.position = Grid.feet_px(Vector2i(int(parts[0]), int(parts[1])))
-	if not _arg_value("facing").is_empty():
-		actor.facing_name = _arg_value("facing")
+	var facing := _arg_value("facing")
+	if not facing.is_empty():
+		# Turns the figure as well as the aim: a capture that asks for `up` has
+		# to draw the up row, or the directional art cannot be reviewed.
+		actor.turn_to(facing)
+	# The lamp the worker carries is art the light pool has to agree with: the
+	# glass is authored in the colour PointLight2D uses, so it gets its own
+	# slot, moved by the actor each frame and culled like every other light.
+	cycle.follow(actor)
 
 	var camera := Camera2D.new()
 	camera.limit_left = 0
