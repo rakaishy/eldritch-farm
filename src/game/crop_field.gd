@@ -31,6 +31,13 @@ var _spans: PackedFloat32Array = PackedFloat32Array() # kind -> seconds per stag
 var _night_kind: PackedByteArray = PackedByteArray() # kind -> only grows in the dark
 var _item_frame: Dictionary = {} # item name -> frame in the harvest sheet
 var _items_sheet: Texture2D = null
+# The seed store, one count per species index: sowing costs a seed, so running
+# out is a thing the farm can say no about. It starts from each species' manifest
+# `stock`, which is deliberately less than the number of planted cells.
+var stock: PackedInt32Array = PackedInt32Array()
+# The pouch cap is the manifest's, and a pouch of three mirrors the flask of three:
+# two small containers the player has to spend, and both say what they cost.
+var pouch_cap := 0
 var _plants: Array[Sprite2D] = []
 var _idle: Array[Sprite2D] = [] # recycled sprites, hidden, kept out of the arrays
 var _cells: PackedInt32Array = PackedInt32Array() # Grid.index of each plant's cell
@@ -70,10 +77,26 @@ func build(asset_kit: AssetKit, bed_list: Array, clock: DayNight) -> void:
 		# zero against the previous run. Per-crop timings are a later tuning pass.
 		_spans.append(float(spec["stage_seconds"]))
 		_night_kind.append(1 if String(spec["phase"]) == "night" else 0)
+		stock.append(maxi(0, int(spec.get("stock", 0))))
 		species.append(spec)
 	assert(not species.is_empty(), "no species in the crops layer")
 	assert(_spans.size() == species.size() and _night_kind.size() == species.size(),
 		"species tables out of step")
+	# The seed store is the other half of that table, and the manifest's `seeds`
+	# section is what says how many seed keys there are and how big a pouch is:
+	# the inventory panel, FarmWork's number keys and this table read those same
+	# numbers, so a species added to the crops layer without a stock line, a sack
+	# icon or a key fails here rather than showing up as an empty HUD row.
+	var seeds: Dictionary = kit.manifest.get("seeds", {})
+	assert(not seeds.is_empty(), "seeds section missing from the manifest")
+	assert(seeds.has("pouch_cap") and seeds.has("hand_keys") and seeds.has("icon"),
+		"the seeds section needs icon, pouch_cap and hand_keys")
+	pouch_cap = int(seeds["pouch_cap"])
+	assert(pouch_cap > 0, "a pouch has to hold at least one seed")
+	assert(String(seeds["hand_keys"]).length() == species.size(),
+		"hand_keys needs one seed key per species")
+	assert(stock.size() == species.size(),
+		"every species needs a stock count")
 	_by_stage.resize(frames)
 	_build_items()
 	for bed in bed_list:
@@ -108,6 +131,44 @@ func is_night_kind(index: int) -> bool:
 	if index < 0 or index >= _night_kind.size():
 		return false
 	return _night_kind[index] == 1
+
+
+# ---------- the seed store: sowing costs something ----------
+# This is the half of the farm that makes it interactive: a verb that plants
+# has to spend a seed, so the player can run out, and the counts here are what
+# the inventory panel shows. The store is separate from what the beds were
+# authored with (`GameWorld` plants through the rule-free `_plant`), so a
+# full field still leaves the player a smaller number of seeds to earn.
+# `give_seed` is the hook the later seed-collecting pass will call when a
+# crop is reaped; taking reaped seed back into the store is deliberately not
+# done in this pass, so nothing here quietly grows the store on its own.
+func stock_of(kind: int) -> int:
+	if kind < 0 or kind >= stock.size():
+		return 0
+	return int(stock[kind])
+
+
+func take_seed(kind: int) -> bool:
+	# One seed out of the store and into the pouch. Returns false when there is
+	# none left, which is the state the "no seed left" hint is allowed to say.
+	if kind < 0 or kind >= stock.size() or int(stock[kind]) <= 0:
+		return false
+	stock[kind] = int(stock[kind]) - 1
+	return true
+
+
+func give_seed(kind: int) -> bool:
+	if kind < 0 or kind >= stock.size():
+		return false
+	stock[kind] = int(stock[kind]) + 1
+	return true
+
+
+func store_total() -> int:
+	var total := 0
+	for kind in stock.size():
+		total += int(stock[kind])
+	return total
 
 
 func basket_count() -> int:

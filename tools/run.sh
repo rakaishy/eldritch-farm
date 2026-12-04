@@ -4,9 +4,15 @@
 #   tools/run.sh --play                                # real window, all effects
 #   tools/run.sh --bench 90                            # headless self-check
 #   tools/run.sh --play --capture /abs/day.png --at 90 # real render of frame 90
-#   ... --place 36,27 --facing up                      # stands the player anywhere
+#   tools/run.sh --play --capture /abs/day.png --at 90 --fullscreen
+#     ... --place 36,27 --facing up                      # stands the player anywhere
 #     and points them at something: a headless run has no keyboard, so a capture
 #     meant to show the aim cursor has to say where the player stands.
+#     `--fullscreen` asks for the whole display instead of the 960x540 base window:
+#     this box's compositor shrinks a 960x540 request to 456x494 (below the base,
+#     which the capture tool refuses), while fullscreen comes back 3840x2160 with
+#     the 1536x1088 world at scale 1.000, centred - exact integer pixels, so a
+#     crop is a whole number of world pixels and `magick compare -metric AE` is exact.
 #
 # What this build (Godot 4.7.2, no GPU, no X server on this box) can and cannot
 # do, established by running it:
@@ -34,6 +40,7 @@ STEM=""
 PHASE=""
 PLACE=""
 FACING=""
+FULLSCREEN=0
 PLAY=0
 
 while [[ $# -gt 0 ]]; do
@@ -46,7 +53,8 @@ while [[ $# -gt 0 ]]; do
 		--phase) PHASE="$2"; shift 2 ;;
 		--place) PLACE="$2"; shift 2 ;;
 		--facing) FACING="$2"; shift 2 ;;
-		-h | --help) sed -n '2,29p' "$0"; exit 0 ;;
+		--fullscreen) FULLSCREEN=1; shift ;;
+		-h | --help) sed -n '2,34p' "$0"; exit 0 ;;
 		*) echo "unknown option: $1" >&2; exit 2 ;;
 	esac
 done
@@ -90,10 +98,16 @@ if [[ "$PLAY" == 1 ]]; then
 		# Deterministic capture: one fixed timestep, quit after the last frame.
 		FRAMES="${AT:-90}"
 		FRAMES="${FRAMES##*,}"
-		# `--resolution` fixes the window at the base viewport, so captured
-		# frames are 960x540 and comparable between runs.
-		echo "capture: $GODOT --path $PROJECT --resolution 960x540 --fixed-fps 60 --quit-after $FRAMES"
-		exec "$GODOT" --path "$PROJECT" --position 60,60 --resolution 960x540 \
+		# `--resolution` fixes the window at the base viewport, so captured frames
+		# are 960x540 and comparable between runs. `--fullscreen` takes the whole
+		# display instead, which on this box is the only way to get a render at
+		# or above the base size (see the header).
+		local_window=(--position 60,60 --resolution 960x540)
+		if [[ "$FULLSCREEN" == 1 ]]; then
+			local_window=(--fullscreen)
+		fi
+		echo "capture: $GODOT --path $PROJECT ${local_window[*]} --fixed-fps 60 --quit-after $FRAMES"
+		exec "$GODOT" --path "$PROJECT" "${local_window[@]}" \
 			--fixed-fps 60 --quit-after "$FRAMES" -- "${USER_ARGS[@]}"
 	fi
 	echo "play: $GODOT --path $PROJECT"

@@ -16,13 +16,13 @@
       "note": "hearth_32x32 is the open fire on the patio: 32px so its base sits on the ground line, and the light anchor points at its firebox, not its middle. window_32x32 replaces a wall cell and carries the wall's planks behind the frame; its anchor is the glass centre. barrel_32x32 is a kept thing, stamped against a wall, never in open ground" },
     { "name": "crops",       "dir": "crops", "sets": ["wheat_6stage_192x48","tomato_6stage_192x48","gourd_6stage_192x48","moonlily_6stage_192x48","bone_stalk_6stage_192x48"],
       "frames": 6, "frame_px": [32, 48], "frame": "growth_stage 0..5",
-      "species_note": "phase=day grows and may be sown only while the sky is up, phase=night only after the grade comes in; yield=self means the plant's own head, otherwise the names come from this manifest's harvest layer items list. The day trio deliberately shares one 18s cadence so a beds capture still diffs to zero against the previous run; per-crop timings are a tuning pass.",
+      "species_note": "phase=day grows and may be sown only while the sky is up, phase=night only after the grade comes in; yield=self means the plant's own head, otherwise the names come from this manifest's harvest layer items list. The day trio deliberately shares one 18s cadence so a beds capture still diffs to zero against the previous run; per-crop timings are a tuning pass. seed_colour is the palette colour that species' own ripe frame is filled with, and it is also the colour drawn at the mouth of that species' seed sack: the manifest check proves the name appears in both files. stock is how many seeds the store starts with, deliberately less than the number of planted cells, so the farm can run out and say so; reaping returns seeds to the store in the seed-collecting pass, not here.",
       "species": [
-        { "id": "wheat",      "set": "wheat_6stage_192x48",  "phase": "day",   "stage_seconds": 18, "yield": ["self"] },
-        { "id": "tomato",     "set": "tomato_6stage_192x48", "phase": "day",   "stage_seconds": 18, "yield": ["self"] },
-        { "id": "gourd",      "set": "gourd_6stage_192x48",  "phase": "day",   "stage_seconds": 18, "yield": ["self"] },
-        { "id": "moonlily",   "set": "moonlily_6stage_192x48", "phase": "night", "stage_seconds": 14, "yield": ["tooth", "rune"] },
-        { "id": "bone_stalk", "set": "bone_stalk_6stage_192x48", "phase": "night", "stage_seconds": 11, "yield": ["bone"] }
+        { "id": "wheat",      "set": "wheat_6stage_192x48",  "phase": "day",   "stage_seconds": 18, "yield": ["self"], "seed_colour": "harvest_gold", "stock": 24 },
+        { "id": "tomato",     "set": "tomato_6stage_192x48", "phase": "day",   "stage_seconds": 18, "yield": ["self"], "seed_colour": "rust_red", "stock": 18 },
+        { "id": "gourd",      "set": "gourd_6stage_192x48",  "phase": "day",   "stage_seconds": 18, "yield": ["self"], "seed_colour": "timber_light", "stock": 12 },
+        { "id": "moonlily",   "set": "moonlily_6stage_192x48", "phase": "night", "stage_seconds": 14, "yield": ["tooth", "rune"], "seed_colour": "bio_teal", "stock": 8 },
+        { "id": "bone_stalk", "set": "bone_stalk_6stage_192x48", "phase": "night", "stage_seconds": 11, "yield": ["bone"], "seed_colour": "bone", "stock": 6 }
       ],
       "note": "rendered as pooled Sprite2D plants, not tilemap cells, so growth frames and Y-sort stay exact" },
     { "name": "harvest",     "dir": "crops", "sets": ["harvest_items_3x_96x32"],
@@ -30,6 +30,12 @@
       "items": ["bone", "tooth", "rune"],
       "note": "what a night crop comes up holding: a vertebra, a tooth, a carved stone. Day crops yield their own head, so they need no object here." }
   ],
+  "seeds": {
+    "dir": "seeds", "icon": "seed_<species id>_16x16", "frame_px": [16, 16],
+    "hand_keys": "12345",
+    "pouch_cap": 3,
+    "note": "the store the player sows from, one sack icon per species in the order of layers[crops].species: sowing costs a seed from that species' stock, and the number keys are read from hand_keys rather than assumed, so the inventory panel, FarmWork's edge detection and this string have one source. The sack is identical in every icon and only the seeds at its mouth change colour, in that species' seed_colour; the check proves that colour is also present in the species' own ripe frame, which is what makes an inventory row teach the player which seed it is. pouch_cap mirrors the flask's cap: a seed pouch is a container of the same size, and a spent one is a state the farm says no about."
+  },
   "characters": [
     { "name": "walk_6f_576x384", "dir": "characters", "frames": 6, "rows": 4,
       "row_dir": [ "down", "up", "right", "left" ], "frame_px": [96, 96], "frame": "walk 0..5, one row per facing",
@@ -38,6 +44,11 @@
   ],
   "light": { "texture": "light_glow_128x128", "tint": "lantern_amber" },
   "fx": [ "light_glow_128x128", "cursor_32x32" ],
-  "ui": { "panel": "hud_panel_480x96", "px": [480, 96], "frame": "plate for the dev readout",
+  "ui": { "panel": "hud_panel_480x96", "px": [480, 96],
+    "inv_panel": "inv_panel_216x100", "inv_px": [216, 100],
+    "hint_panels": { "harvest_gold": "hint_panel_harvest_gold_216x100", "rust_red": "hint_panel_rust_red_216x100" },
+    "hint_px": [216, 100],
+    "hand_ring": "hand_ring_24x24", "hand_px": [24, 24],
+    "frame": "plates for the readout, the inventory and the affordance hint; px is the size each was drawn at, and the game draws them at 1:1 only",
     "note": "the text plate is opaque ink so the canvas grade cannot dim the readout with the field behind it; sized from the measured label metrics for the four lines the readout can print, including the refusal line, so it is never stretched and never clips a line" }
 }

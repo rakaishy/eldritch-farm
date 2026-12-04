@@ -10,7 +10,11 @@ KEEP=() # append filenames here once you hand-correct them
 
 [ -d "$SRC" ] || { echo "missing generator output: $SRC" >&2; exit 1; }
 mkdir -p "$DST"
-for dir in palette tiles props crops characters fx ui; do
+# `mood/` is deliberately NOT in this list: the night-variant contact sheet is
+# the generator's own offline proof, it has no runtime reader, and a 960x540
+# png in the project would be dead weight the manifest does not declare. `seeds/`
+# is here because the inventory panel is read at load time by AssetKit.
+for dir in palette tiles props crops characters fx ui seeds; do
 	[ -d "$SRC/$dir" ] || continue
 	mkdir -p "$DST/$dir"
 	for f in "$SRC/$dir"/*.png; do
@@ -29,7 +33,7 @@ python3 -m json.tool "$DST/manifest.json" >/dev/null # the manifest is code: fai
 # next to their replacement (an old sheet beside a new one is a bug waiting to
 # be read by the wrong name), but a hand-edited file is never deleted. The
 # sidecar `.import` goes with it, or the engine keeps a dead resource registered.
-for dir in palette tiles props crops characters fx ui; do
+for dir in palette tiles props crops characters fx ui seeds; do
 	[ -d "$DST/$dir" ] || continue
 	for f in "$DST/$dir"/*.png; do
 		[ -e "$f" ] || continue

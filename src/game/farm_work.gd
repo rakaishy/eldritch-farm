@@ -6,9 +6,9 @@ extends Node2D
 ## holding a key down does not clear a bed in six frames.
 ##
 ## Four verbs, and the rules that make them a farm instead of a button:
-##   sow      only into tilled ground, only an empty cell, and only a species whose
+##   sow      only into tilled ground, only an empty cell, only a species whose
 ##            phase matches the sky (a moonlily refuses the daylight, wheat refuses
-##            the dark)
+##            the dark) - and only while the pouch still holds a seed
 ##   water    only a plant that is awake and not yet ripe; costs a flask charge,
 ##            and the bank fills the flask for free
 ##   reap     only a ripe plant, and only under its own sky; what comes up in the
@@ -17,6 +17,17 @@ extends Node2D
 ##
 ## Growth itself is gated the same way (see CropField), so the night half of the
 ## field is only alive at night: tending it is a thing the day forces you to do.
+##
+## Two containers make the verbs cost something: the flask (FLASK_CAP) and the
+## seed pouch (`pouch_cap` in the manifest's seeds section, deliberately the same
+## size). A spent pouch is a state the farm is allowed to say no about.
+##
+## This node also answers the question the player is actually asking: not "what
+## happened" (that is `status`) but "what can I do right now, and which key is
+## it". `hint_key`/`hint_text`/`hint_ok` are that answer, computed from the
+## same `_find_aim()` and the same rule calls the verbs use, so the affordance
+## the UI shows and the verb that runs cannot drift apart - and the self-test
+## presses the key the hint named and requires it to work.
 
 const KEY_SOW := KEY_J
 const KEY_WATER := KEY_K
@@ -37,16 +48,35 @@ var actor: Actor
 var field: CropField
 var cycle: DayNight
 
-var hand := 0 # which species the number keys select, in manifest order
+# The pouch: which seed is in hand, and how many of it. It starts empty on
+# purpose - the first thing the affordance layer has to teach is which number
+# key to press, and a pouch that arrived pre-filled would hide that.
+var hand_kind := -1 # species index in the pouch, -1 = no seed chosen
+var hand_count := 0
 var flask := 0
-var status := "choose a seed with 1-%d"
+var status := "" # what the last press did, or why it was refused
 var status_ok := false
 
+# The affordance, for the panel to show: the key to press and what it does here.
+# `hint_key` is the character from the manifest (a digit) or the verb letter, so
+# the panel can print exactly what the engine reads. `hint_ok` is what picks the
+# plate's ring colour, which is the same gold/rust language the cursor uses.
+var hint_on := false
+var hint_key := ""
+var hint_text := ""
+var hint_ok := false
+var hint_tint := TINT_NO # the plate to draw, by palette name (see `ui.hint_panels`)
+
 var _aim_offsets: Dictionary = {} # facing name -> cell offset, from row_dir
-var _keys: Array[int] = []
+var _keys: Array[int] = [] # every key this node watches, verbs then seed keys
+var _char_code: Dictionary = {} # character -> key code, inverted from VERB_CHARS
+var _seed_key: Dictionary = {} # key code -> species index
+var _kind_key: PackedInt32Array = PackedInt32Array() # species index -> key code
 var _held: PackedByteArray = PackedByteArray()
 var _aim := NO_CELL
+var _aim_index := -1 # plant index at the aimed cell, -1 = nothing planted
 var _cursor: Sprite2D = null
+var _hint_id := -1 # state signature; only rebuild the strings when it moves
 
 
 func build(asset_kit: AssetKit, world_ref: GameWorld, actor_ref: Actor,
@@ -61,7 +91,30 @@ func build(asset_kit: AssetKit, world_ref: GameWorld, actor_ref: Actor,
 	for name_value in kit.actor_row_dir:
 		var name := String(name_value)
 		_aim_offsets[name] = _offset_for(name)
+	# `_key_char` prints a key for the panel and `_key_code` has to accept what
+	# it printed, so both come from one table: `VERB_CHARS` is inverted here
+	# rather than hand-written a second time in `_key_code`, which is how a
+	# prompt naming `J` can be pressed back as `KEY_SOW` and be a bug at all.
+	for code_value in VERB_CHARS:
+		_char_code[String(VERB_CHARS[code_value])] = int(code_value)
 	_keys = [KEY_SOW, KEY_WATER, KEY_REAP, KEY_UPROOT]
+	# The seed keys come from the manifest's `hand_keys` string, one character per
+	# species in the same order the crops layer lists them, so a species added to
+	# the manifest adds a key here and a row in the inventory panel at the same
+	# time. A character this node cannot map to a key, or a seed key that collides
+	# with a verb key, fails the run rather than becoming an unreachable crop.
+	var hand_keys := String(kit.manifest["seeds"].get("hand_keys", ""))
+	assert(hand_keys.length() == field.species_count(),
+		"hand_keys needs one key per species")
+	for index in hand_keys.length():
+		var code := _key_code(hand_keys.substr(index, 1))
+		assert(code != KEY_NONE, "hand_keys has a key this build cannot name")
+		assert(not _keys.has(code), "a seed key collides with a verb key")
+		_seed_key[code] = index
+		_kind_key.append(code)
+		_keys.append(code)
+	assert(_seed_key.size() == field.species_count(),
+		"seed keys and species are out of step")
 	_held.resize(_keys.size())
 	_build_cursor()
 
@@ -94,33 +147,46 @@ func _build_cursor() -> void:
 
 func _process(_delta: float) -> void:
 	_fill_flask()
-	_read_hand()
 	_read_keys()
 	_update_aim()
+	_update_hint()
 
 
-func _read_hand() -> void:
-	# The number keys are the seed in hand. Species order and count come from the
-	# manifest, so adding a crop adds a key rather than editing this file.
-	for index in mini(9, field.species_count()):
-		if Input.is_key_pressed(KEY_1 + index):
-			hand = index
-			return
+func _key_code(ch: String) -> int:
+	# One character -> the engine's key code: verbs come from the inverted
+	# `VERB_CHARS` table, digits are contiguous in the KEY_ enum, and anything
+	# else returns KEY_NONE so build() can name the manifest as the thing at
+	# fault instead of leaving an unreachable crop. The self-test checks the
+	# mapping round-trips against `_key_char`, which is what makes reading keys
+	# off data safe rather than lucky.
+	if ch.length() != 1:
+		return KEY_NONE
+	if _char_code.has(ch):
+		return int(_char_code[ch])
+	if ch >= "0" and ch <= "9":
+		return KEY_0 + (ch.unicode_at(0) - "0".unicode_at(0))
+	return KEY_NONE
 
 
 func _read_keys() -> void:
+	# One press, one action: keys are edge-detected, so holding a key down does
+	# not clear a bed in six frames. Seed keys go through the same gate as verbs,
+	# which is what stops a held number key from emptying the store in a second.
 	for index in _keys.size():
 		var down := Input.is_key_pressed(_keys[index])
 		if not down:
 			_held[index] = 0
 			continue
 		if _held[index] != 0:
-			continue # one press, one action
+			continue
 		_held[index] = 1
-		_act(_keys[index])
+		_press(_keys[index])
 
 
-func _act(key: int) -> void:
+func _press(key: int) -> void:
+	if _seed_key.has(key):
+		pick_seed(int(_seed_key[key]))
+		return
 	match key:
 		KEY_SOW:
 			_do_sow()
@@ -132,6 +198,27 @@ func _act(key: int) -> void:
 			_do_uproot()
 
 
+# `pick_seed` is public because it is a verb: the number keys go through it, and
+# a run that starts with a seed in the pouch reaches for the same one rather than
+# inventing a second path that spends seeds.
+func pick_seed(kind: int) -> void:
+	# A number key chooses the seed in the pouch and fills the pouch from the
+	# store, up to `pouch_cap`. Switching kind puts the seeds you were holding
+	# back into the store instead of destroying them, so the inventory a player
+	# is looking at stays true whatever key they press.
+	if kind < 0 or kind >= field.species_count():
+		return
+	if hand_kind != kind and hand_count > 0:
+		for _step in hand_count:
+			field.give_seed(hand_kind)
+	hand_kind = kind
+	hand_count = 0
+	while hand_count < field.pouch_cap and field.take_seed(kind):
+		hand_count += 1
+	if hand_count == 0:
+		_refuse("no %s seed left in the store" % field.species_id(kind))
+
+
 func _aim_offset() -> Vector2i:
 	if not _aim_offsets.has(actor.facing_name):
 		return Vector2i.ZERO
@@ -140,6 +227,9 @@ func _aim_offset() -> Vector2i:
 
 func _update_aim() -> void:
 	_aim = _find_aim()
+	_aim_index = -1
+	if _aim != NO_CELL:
+		_aim_index = field.index_at(_aim)
 	if _cursor == null:
 		return
 	var show := _aim != NO_CELL
@@ -151,14 +241,151 @@ func _update_aim() -> void:
 	# this sky, rust where the sky refuses. That single cue is what lets the
 	# player learn the rule without reading a message: a moonlily seed in hand
 	# turns the brackets rust at midday.
-	var index := field.index_at(_aim)
 	var willing := false
-	if index >= 0:
-		willing = field.awake(index)
-	elif hand < field.species_count():
-		willing = field.is_night_kind(hand) == cycle.is_dark()
-	_cursor.modulate = Color.html(kit.palette_hex(
-		"harvest_gold" if willing else "rust_red"))
+	if _aim_index >= 0:
+		willing = field.awake(_aim_index)
+	elif hand_kind >= 0:
+		willing = field.is_night_kind(hand_kind) == cycle.is_dark()
+	_cursor.modulate = Color.html(kit.palette_hex(TINT_YES if willing else TINT_NO))
+
+
+# ---------- the affordance: which key does something here ----------
+# The same rule calls the verbs make, run in the order the player would try them.
+# Nothing here decides a rule of its own: a state is named by a call to
+# `can_sow`/`ripe`/`awake`/`needs_water`, so the panel cannot promise something
+# the verb then refuses. The self-test presses the key this chose and requires
+# the outcome to agree with `hint_ok`.
+const H_NONE := 0 # nothing aimed at: the panel stays hidden
+const H_REAP := 1
+const H_WATER := 2
+const H_DRY := 3 # the plant wants water, the flask does not have it
+const H_CLEAR := 4
+const H_WAIT := 5 # a real verb is aimed at it, the sky will not allow it
+const H_SOW := 6
+const H_REFILL := 7 # the pouch is empty, the store is not
+const H_EMPTY := 8 # no seed anywhere: the farm is out
+
+# The two answers, named by the palette rather than by an index. The aim cursor
+# tints with these, and the manifest keys its two hint plates by them, so the
+# mark on the ground and the panel beside the cursor cannot disagree about
+# whether this key would work here.
+const TINT_YES := "harvest_gold"
+const TINT_NO := "rust_red"
+
+const VERB_CHARS := {
+	KEY_J: "J", KEY_K: "K", KEY_L: "L", KEY_SEMICOLON: ";",
+}
+
+var _hint_state := H_NONE
+var _hint_code := KEY_NONE
+var _hint_kind := -1
+
+
+func _update_hint() -> void:
+	var state := H_NONE
+	var code := KEY_NONE
+	var kind := -1
+	if _aim_index >= 0:
+		# Aimed at a plant: the verb is picked the way the player would.
+		kind = field.kind_of(_aim_index)
+		if field.ripe(_aim_index):
+			code = KEY_REAP
+			state = H_REAP if field.awake(_aim_index) else H_WAIT
+		elif not field.awake(_aim_index):
+			code = KEY_WATER
+			state = H_WAIT
+		elif field.needs_water(_aim_index):
+			code = KEY_WATER
+			state = H_WATER if flask > 0 else H_DRY
+		else:
+			code = KEY_UPROOT
+			state = H_CLEAR
+	elif _aim != NO_CELL and hand_count > 0 and hand_kind >= 0:
+		code = KEY_SOW
+		state = H_SOW if field.can_sow(hand_kind) else H_WAIT
+		kind = hand_kind
+	elif _aim != NO_CELL:
+		# Aimed at open soil with nothing usable in the pouch: the key that
+		# does something is a number, not J. Keep the kind the key names, so
+		# the panel's ring, its text and the seed it would pick agree.
+		var pick := -1
+		if hand_kind >= 0 and field.stock_of(hand_kind) > 0:
+			pick = hand_kind
+		else:
+			pick = _kind_with_stock()
+		if pick >= 0:
+			code = _kind_key[pick]
+			state = H_REFILL
+			kind = pick
+		else:
+			code = KEY_SOW
+			state = H_EMPTY
+	var id := (state * 65536) + (_aim.x + _aim.y * 64) * 16 + maxi(0, kind)
+	if id == _hint_id:
+		return # same state: no new strings, no new allocations
+	_hint_id = id
+	_hint_state = state
+	_hint_code = code
+	_hint_kind = kind
+	hint_on = state != H_NONE
+	if not hint_on:
+		hint_key = ""
+		hint_text = ""
+		hint_ok = false
+		hint_tint = TINT_NO
+		return
+	hint_key = _key_char(code)
+	# One source for both: the plate's ring colour and the boolean the self-test
+	# checks are the same decision, so a panel that promises gold while the verb
+	# refuses cannot be built.
+	var willing := state != H_DRY and state != H_WAIT and state != H_EMPTY
+	hint_ok = willing
+	hint_tint = TINT_YES if willing else TINT_NO
+	hint_text = _hint_word(state, kind)
+
+
+func _hint_word(state: int, kind: int) -> String:
+	match state:
+		H_REAP:
+			return "reap it"
+		H_WATER:
+			return "water it"
+		H_DRY:
+			return "stand in water"
+		H_CLEAR:
+			return "clear it"
+		H_SOW:
+			return "sow that bed"
+		H_REFILL:
+			return "take that seed"
+		H_EMPTY:
+			return "out of seeds"
+		H_WAIT:
+			# Names the sky that crop belongs to, which is the rule being taught.
+			return "waits for %s" % ("dark" if field.is_night_kind(kind) else "day")
+	return ""
+
+
+func _kind_with_stock() -> int:
+	for index in field.species_count():
+		if field.stock_of(index) > 0:
+			return index
+	return -1
+
+
+func _key_char(code: int) -> String:
+	# What the panel prints has to be what the player presses, so the character
+	# comes from the same table the key codes were built from.
+	if _seed_key.has(code):
+		return String(kit.manifest["seeds"].get("hand_keys", "")).substr(
+			int(_seed_key[code]), 1)
+	return String(VERB_CHARS.get(code, ""))
+
+
+func seed_key(kind: int) -> int:
+	if kind < 0 or kind >= _kind_key.size():
+		return KEY_NONE
+	return int(_kind_key[kind])
 
 
 func _find_aim() -> Vector2i:
@@ -201,18 +428,28 @@ func _do_sow() -> void:
 	if cell == NO_CELL:
 		_refuse("no empty soil in reach")
 		return
-	if hand >= field.species_count():
-		_refuse("no such seed")
+	if hand_kind < 0 or hand_count <= 0:
+		# no seed in the pouch: this is not an error so much as the next thing
+		# the player has to do, so the message names the key that does it.
+		var pick := _kind_with_stock()
+		if pick < 0:
+			_refuse("the store is out of seed")
+		else:
+			_refuse("no seed in the pouch: press %s" % _key_char(_kind_key[pick]))
 		return
-	if not field.can_sow(hand):
+	if not field.can_sow(hand_kind):
 		# the seed is legal, the sky is not: this is the whole teaching moment of
 		# the pass, so the message names the species and the sky it wants.
-		var wants := "the dark" if field.is_night_kind(hand) else "the light"
-		_refuse("%s takes root in %s, not here" % [field.species_id(hand), wants])
+		var wants := "the dark" if field.is_night_kind(hand_kind) else "the light"
+		_refuse("%s takes root in %s, not here" % [field.species_id(hand_kind), wants])
 		return
-	if field.sow(cell, hand):
+	if field.sow(cell, hand_kind):
+		# The seed leaves the pouch only when the ground took it. A sowing that
+		# failed for another reason does not quietly cost the player a seed.
+		hand_count -= 1
 		status_ok = true
-		status = "sowed %s at %d,%d: it waits for water" % [field.species_id(hand), cell.x, cell.y]
+		status = "sowed %s at %d,%d: it waits for water" % [
+			field.species_id(hand_kind), cell.x, cell.y]
 	else:
 		_refuse("the seed will not take")
 
@@ -346,6 +583,102 @@ func self_test() -> PackedStringArray:
 			fails.append("the basket did not count the harvest")
 		if field.index_at(cell) >= 0:
 			fails.append("the harvested cell is still occupied")
+	# --- the pouch: sowing costs a seed, and the panel promises a key --------
+	# This is the whole point of the pass: an action that can run out, and an
+	# affordance that names the key that will work. Asserted as an invariant
+	# rather than as a script - the character the panel shows is mapped back to
+	# a key code and pressed, and the world has to change the way it said it
+	# would. A hint that promises more than the verb does fails here.
+	var hand_keys := String(kit.manifest["seeds"]["hand_keys"])
+	if seed_key(day_kind) != _key_code(hand_keys.substr(day_kind, 1)):
+		fails.append("a seed key does not round-trip from the manifest")
+	elif _key_char(KEY_SOW) != "J" or _key_char(KEY_UPROOT) != ";":
+		fails.append("the affordance would print a key other than the one it reads")
+	var store_before := field.stock_of(day_kind)
+	_press(_key_code(hand_keys.substr(day_kind, 1)))
+	if hand_kind != day_kind or hand_count <= 0:
+		fails.append("a number key did not put this seed in the pouch")
+	elif hand_count != field.pouch_cap:
+		# Exactly the cap, from a store that has more than enough: less would
+		# mean the pouch is silently smaller than the manifest says, more would
+		# mean the rule that sowing costs something has no teeth.
+		fails.append("a number key did not fill the pouch to the manifest cap")
+	elif field.stock_of(day_kind) != store_before - hand_count:
+		fails.append("the pouch did not come out of the store")
+	# Stand inside the fallow plot and look down it: every cell the ray can
+	# reach is tilled and empty, so the only thing a key could do is sow.
+	var pose_b := actor.position
+	var facing_b := actor.facing_name
+	actor.position = Grid.feet_px(plot[0] + Vector2i(0, 2))
+	actor.facing_name = "up"
+	_update_aim()
+	_update_hint()
+	if not hint_on or hint_key != "J" or not hint_ok:
+		fails.append("the affordance did not offer to sow over open soil")
+	var plants_before := field.plant_count()
+	var store_total_before := field.store_total()
+	var pouch_before := hand_count
+	_press(_key_code(hint_key))
+	if field.plant_count() != plants_before + 1:
+		fails.append("the key the panel named did not plant anything")
+	elif hand_count != pouch_before - 1:
+		fails.append("sowing did not spend the seed it was holding")
+	elif field.store_total() != store_total_before:
+		fails.append("sowing moved seeds somewhere the store does not count")
+	# An empty pouch is the state the farm says no about. The panel has to ask
+	# for the number, not for J, and J has to be the press that changes nothing.
+	# Move one column along first: the cell just sowed is now a plant, and a
+	# test about an empty pouch aimed at a plant would be a test about the
+	# plant's verbs instead. The pose is restored at the end of the block, as
+	# the block above already does.
+	actor.position = Grid.feet_px(plot[1] + Vector2i(0, 2))
+	actor.facing_name = "up"
+	_update_aim()
+	hand_count = 0
+	_update_hint()
+	if hint_key == "J" or not hint_ok:
+		# The panel must ask for a number, and it must say that number works:
+		# an empty pouch is a refill, not a sowing, and the refill is not
+		# something the farm refuses.
+		fails.append("an empty pouch was shown as a sowing, not a refill")
+	elif _key_code(hint_key) != _key_code(hand_keys.substr(day_kind, 1)):
+		fails.append("the refill key the panel named is not this seed's key")
+	var plants_mid := field.plant_count()
+	_press(KEY_SOW)
+	if field.plant_count() != plants_mid:
+		fails.append("an empty pouch still sowed")
+	var store_now := field.stock_of(day_kind)
+	_press(_key_code(hint_key))
+	if hand_count <= 0 or field.stock_of(day_kind) != store_now - hand_count:
+		fails.append("the refill key did not draw the pouch from the store")
+	# No seed anywhere: the store and the pouch both spent. This is the only
+	# state in which the farm cannot plant, and the panel has to say so rather
+	# than offer J and fail silently. A `Packed*Array` has no `dup()`, and
+	# assigning one does not copy it in this build either: emptying the store
+	# cell by cell emptied the snapshot with it, which is what made the restore
+	# come back as zero. So the snapshot is read out with `stock_of` and put
+	# back with `give_seed` - the same calls the pouch uses.
+	var saved_store := PackedInt32Array()
+	for index in field.species_count():
+		saved_store.append(field.stock_of(index))
+	for index in field.species_count():
+		while field.take_seed(index):
+			pass
+	hand_count = 0
+	_update_hint()
+	if hint_ok or not hint_text.contains("out of seeds"):
+		fails.append("an empty store was not named as empty")
+	elif field.plant_count() != plants_mid:
+		fails.append("the empty-store state still planted something")
+	for index in field.species_count():
+		for _seed in int(saved_store[index]):
+			field.give_seed(index)
+	# The empty-pouch refill must come back now that the store is back.
+	_press(_key_code(hand_keys.substr(day_kind, 1)))
+	if hand_count <= 0:
+		fails.append("a full store did not refill the pouch")
+	actor.position = pose_b
+	actor.facing_name = facing_b
 	# --- the aim ray ------------------------------------------------------
 	# A verb has to land on the ground the worker is looking at, so the test
 	# stands the actor where a worker would stand and checks what the ray hits.
@@ -398,6 +731,38 @@ func self_test() -> PackedStringArray:
 		fails.append("uprooting a plant failed")
 	elif field.index_at(plot[1]) >= 0:
 		fails.append("uprooting left the cell occupied")
+	# --- the refusal, in the sky's own words --------------------------------
+	# Same ground, same seed in hand, a sky that will not take it: the panel
+	# still names J and says what the sowing waits for, and J really does
+	# nothing. This is the day/night rule reaching the player without a lecture.
+	# The column just cleared above is the one to aim down: it is empty soil,
+	# so the only thing the panel could offer is the sowing the sky refuses.
+	var plants_dark := field.plant_count()
+	actor.position = Grid.feet_px(plot[1] + Vector2i(0, 2))
+	actor.facing_name = "up"
+	_update_aim()
+	_update_hint()
+	if hint_ok or hint_key != "J" or not hint_text.contains("waits for day"):
+		fails.append("the panel did not name the sky the sowing waits for")
+	_press(KEY_SOW)
+	if field.plant_count() != plants_dark:
+		fails.append("a sowing the panel refused still planted")
+	elif hand_count <= 0:
+		# A refusal costs nothing: the seed leaves the pouch only when the
+		# ground took it, so a player who misreads the sky does not also lose
+		# the seed. This is the other half of "sowing costs a seed".
+		fails.append("a sowing the panel refused spent a seed")
+	# `give_seed` is the hook a reaped plant will use when the seed-collecting
+	# pass lands, so the store has to move by exactly one: a harvest that
+	# quietly invents or destroys a seed is invisible on screen and wrong in
+	# the inventory the player is reading. Checked before any harvest calls it,
+	# so the future pass has an invariant to fit rather than a rule to write.
+	var seed_total := field.store_total()
+	field.give_seed(day_kind)
+	if field.store_total() != seed_total + 1:
+		fails.append("a returned seed did not reach the store exactly once")
+	actor.position = pose_b
+	actor.facing_name = facing_b
 	# --- the walk cycle ------------------------------------------------------
 	# A capture cannot show any of this: a headless run holds no key, so
 	# `_physics_process` always takes its idle branch, and every still frame draws

@@ -103,9 +103,16 @@ func _process(delta: float) -> void:
 		cell.x,
 		cell.y,
 	]
-	text += "seed %d/%d  flask %d  basket %d  legal %d  dry %d asleep %d" % [
-		_work.hand + 1,
-		_field.species_count(),
+	# The pouch, not a seed index: sowing costs a seed now, so the number a
+	# player needs is what the pouch holds, what it can hold, which kind is in
+	# it, and how much the store has left to refill it from. Those are four
+	# different numbers and the farm's rules only read correctly if all four
+	# are visible: an empty pouch and an empty store look the same otherwise.
+	text += "pouch %d/%d %s  store %d  flask %d  basket %d  legal %d  dry %d asleep %d" % [
+		_work.hand_count,
+		_field.pouch_cap,
+		_field.species_id(_work.hand_kind) if _work.hand_kind >= 0 else "-",
+		_field.store_total(),
 		_work.flask,
 		_field.basket_count(),
 		_legal_seeds(),

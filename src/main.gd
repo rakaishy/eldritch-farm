@@ -10,6 +10,7 @@ var cycle: DayNight
 var work: FarmWork
 var hud: HUD
 var hud_layer: CanvasLayer
+var farm_ui: FarmUI
 
 var _bench_frames := 0
 var _bench_limit := 0
@@ -114,6 +115,21 @@ func _ready() -> void:
 	hud.setup(kit, cycle, actor, field, work)
 	hud_layer.add_child(hud)
 
+	# The inventory and the affordance hint belong to the same screen-space layer
+	# for the same reason: they have to stay legible while the field goes dark,
+	# and they have to stay where the player is looking at the cursor. Stacked
+	# below the readout at fixed UI offsets, so nothing here depends on the
+	# window size or on where the camera happens to be.
+	farm_ui = FarmUI.new()
+	farm_ui.setup(kit, field, work)
+	hud_layer.add_child(farm_ui)
+
+	# A run that starts with an empty pouch spends its frames in a state the
+	# player has never seen, and the gate would be asserting a farm with nothing
+	# to plant. The rules do not care where a seed came from, so the pouch is
+	# filled through the same `pick_seed()` a number key goes through.
+	_fill_pouch()
+
 	_bench_limit = int(_arg_value("bench"))
 	if not _arg_value("capture").is_empty() or not _arg_value("stem").is_empty():
 		add_screenshot_tool()
@@ -135,15 +151,21 @@ func _process(_delta: float) -> void:
 	# submission get, and take the real frame budget from a windowed run.
 	# `Engine.get_frames_per_second()` reports a misleading 1.0 here.
 	var elapsed := Time.get_ticks_msec() - _bench_started_msec
-	print("BENCH frames=%d loop_ms=%.2f plants=%d lights_lit=%d pool=%d layer_cells=%d flask=%d basket=%d dry=%d asleep=%d" % [
+	# `pouch`/`store` are expectations of the seeded run, not diagnostics: they
+	# are how the BENCH line proves sowing really spends something (the store is
+	# below what the manifest declared, and never above the pouch cap) instead of
+	# the counters being decoration next to a rule that quietly still passes.
+	print("BENCH frames=%d loop_ms=%.2f plants=%d lights_lit=%d pool=%d layer_cells=%d pouch=%d store=%d basket=%d flask=%d dry=%d asleep=%d" % [
 		_bench_frames,
 		float(elapsed) / maxf(1.0, float(_bench_frames - 1)),
 		field.plant_count(),
 		cycle.lit_count,
 		cycle.pool_size(),
 		world.layer("ground").get_used_cells().size(), # no *_count() in 4.7
-		work.flask,
+		work.hand_count,
+		field.store_total(),
 		field.basket_count(),
+		work.flask,
 		field.thirsty_count,
 		field.asleep_count,
 	])
@@ -156,6 +178,26 @@ func _process(_delta: float) -> void:
 	else:
 		print("ERROR: farm self-test failed: " + " | ".join(failures))
 	get_tree().quit()
+
+
+func _fill_pouch() -> void:
+	# A run that starts with an empty pouch spends its frames in a state the
+	# player has never reached, and the panels would show two numbers nobody
+	# plays with. The pouch is filled through the same `pick_seed()` a number
+	# key goes through - a second path that spent seeds would be a second rule.
+	# Which kind is asked of the rules (`can_sow` plus the store), because a
+	# hardcoded species here would be a rule of its own. The pose is left
+	# alone on purpose: `--place` and the camera belong to the run, and
+	# sowing is the gate's job, not the start state's.
+	var kind := -1
+	for index in field.species_count():
+		if field.can_sow(index) and field.stock_of(index) > 0:
+			kind = index
+			break
+	if kind < 0:
+		push_warning("no seed this sky can spend: the run starts with an empty pouch")
+		return
+	work.pick_seed(kind)
 
 
 func add_screenshot_tool() -> void:

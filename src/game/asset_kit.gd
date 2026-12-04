@@ -22,6 +22,14 @@ var actor_row_dir: Array[String] = [] # row index -> facing name
 var light_glow: Texture2D = null
 var light_tint: Color = Color(1, 1, 1) # tint comes from a palette name
 var ui_panel: Texture2D = null # the readout plate; name and size from manifest["ui"]
+# The two panels that make the farm interactive, and the sacks the pouch can hold.
+# Like every other asset here, the names and sizes come from the manifest: the
+# inventory panel is only allowed to show a seed that has an icon behind it, which
+# is what makes "one row per species" a data property rather than a layout claim.
+var ui_inv_panel: Texture2D = null
+var ui_hint_panel: Dictionary = {} # palette colour name -> plate for that answer
+var ui_hand_ring: Texture2D = null # drawn over the icon the pouch is holding
+var seed_icons: Dictionary = {} # species id -> sack icon
 
 
 func build() -> void:
@@ -38,6 +46,7 @@ func build() -> void:
 	_build_fx()
 	_build_characters()
 	_build_ui()
+	_build_seeds()
 
 
 func _build_characters() -> void:
@@ -144,17 +153,73 @@ func _build_crop_sheets(layer: Dictionary) -> void:
 
 
 func _build_ui() -> void:
-	# The plate the readout sits on is an asset like any other: declared by name
-	# and size in the manifest, so nothing in `src/` hardcodes the path and the
-	# HUD may only ever draw it at the size it was authored at — a stretched
-	# pixel plate is a blurred one, which is the failure this whole pass is about.
+	# The plates the readout, the inventory and the affordance hint sit on are
+	# assets like any other: declared by name and size in the manifest, so nothing
+	# in `src/` hardcodes the path and the game may only ever draw a plate at the
+	# size it was authored at - a stretched pixel plate is a blurred one, which is
+	# the failure this whole pass is about.
 	var ui_cfg: Dictionary = manifest["ui"]
-	ui_panel = load("res://assets/ui/%s.png" % String(ui_cfg["panel"]))
-	assert(ui_panel != null, "missing ui plate: " + String(ui_cfg["panel"]))
-	var declared: Array = ui_cfg["px"]
-	assert(ui_panel.get_width() == int(declared[0])
-		and ui_panel.get_height() == int(declared[1]),
-		"ui plate size != declared px: " + String(ui_cfg["panel"]))
+	ui_panel = _load_plate(ui_cfg, "panel", "px")
+	ui_inv_panel = _load_plate(ui_cfg, "inv_panel", "inv_px")
+	# Two plates for the affordance, one per answer it can give, keyed by the
+	# palette name they are drawn in. That key is the same vocabulary the aim
+	# cursor's brackets are tinted with, so the panel and the mark on the ground
+	# cannot disagree about whether the key would work here; there is no plate
+	# index to keep in step anywhere in this build.
+	for tint_value in ui_cfg["hint_panels"]:
+		var tint := String(tint_value)
+		assert(manifest["colors"].has(tint),
+			"an affordance plate is keyed by a colour the palette does not have: " + tint)
+		ui_hint_panel[tint] = _load_plate(ui_cfg,
+			"hint_panels.%s" % tint, "hint_px")
+	ui_hand_ring = _load_plate(ui_cfg, "hand_ring", "hand_px")
+
+
+func _load_plate(ui_cfg: Dictionary, key: String, px_key: String) -> Texture2D:
+	# `key` may name a nested map ("hint_panels.rust_red"); `px_key` names the
+	# "WxH" the manifest declares for it. Both halves get checked: the file has
+	# to exist, and its pixels have to be what its name and the manifest say
+	# they are, so a wrong size can never reach a capture as a clipped line of
+	# text or a plate that stops where the text was going to continue.
+	var name: Variant = ui_cfg
+	for part in key.split("."):
+		name = name[part]
+	var file := String(name)
+	var plate: Texture2D = load("res://assets/ui/%s.png" % file)
+	assert(plate != null, "missing ui plate: " + file)
+	var declared: Array = ui_cfg[px_key]
+	assert(plate.get_width() == int(declared[0]) and plate.get_height() == int(declared[1]),
+		"ui plate size != declared px: " + file)
+	return plate
+
+
+func _build_seeds() -> void:
+	# A seed you can spend needs a picture, and the only honest source for which
+	# seeds exist is the crops layer. `seeds.icon` is a pattern with the species
+	# id in it, so a species added to the manifest gets a row in the inventory
+	# panel and a number key at the same moment it gets a sack - and a species
+	# with no sack fails the load instead of showing up as a blank slot.
+	var seeds: Dictionary = manifest["seeds"]
+	var pattern := String(seeds["icon"])
+	assert(pattern.contains("<species id>"),
+		"seeds.icon must name the species it draws: " + pattern)
+	var frame_px: Array = seeds["frame_px"]
+	for layer_value in manifest["layers"]:
+		var layer: Dictionary = layer_value
+		if String(layer["name"]) != "crops":
+			continue
+		for spec_value in layer["species"]:
+			var spec: Dictionary = spec_value
+			var id := String(spec["id"])
+			var file := pattern.replace("<species id>", id)
+			var icon: Texture2D = load("res://assets/%s/%s.png" % [String(seeds["dir"]), file])
+			assert(icon != null, "missing seed icon: " + file)
+			assert(icon.get_width() == int(frame_px[0]) and icon.get_height() == int(frame_px[1]),
+				"seed icon size != declared frame_px: " + file)
+			seed_icons[id] = icon
+	var keys := String(seeds["hand_keys"])
+	assert(seed_icons.size() == String(keys).length(),
+		"seed icons and seed keys are out of step")
 
 
 func _asset_path(layer: Dictionary, asset: String) -> String:

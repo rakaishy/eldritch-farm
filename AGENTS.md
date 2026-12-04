@@ -13,6 +13,7 @@ tools/run.sh --play                             # real window, all effects
 tools/run.sh --bench 90                           # headless logic self-check
 tools/run.sh --play --capture /abs/day.png --at 60 --phase 0.85   # real render
 tools/run.sh --play --capture /abs/a.png --at 60 --place 36,27 --facing up
+tools/run.sh --play --fullscreen --capture /abs/ui.png --at 90 --phase 0.1 --place 33,25 --facing up
 ```
 
 `--phase 0..1` sets the day/night clock (`DayNight.phase`) so one frame can be
@@ -46,7 +47,13 @@ a change did not touch it.
 This box has `DISPLAY=:0`, so windowed runs and captures work here. A window
 manager may resize the window; the render then letterboxes or crops (a capture
 came back 1890x1012 — a ~2x integer scale of the 960x540 base, still pixel-exact)
-and `--resolution 960x540` is only a request.
+and `--resolution 960x540` is only a request. **`--play` without `--fullscreen`
+came back 456x494 on this compositor** — smaller than the 960x540 base, which
+`src/tools/screenshot_tool.gd` rejects rather than writing a useless file
+(`WARNING: capture: render is 456x494, below the 960x540 base viewport`). Use
+`tools/run.sh --play --fullscreen`: the display is 3840x2160, so the 1536x1088
+world comes back at `scale 1.000` centred, `world 0,0 is at png 1152,536`, and
+every crop is a whole number of world pixels.
 
 **Every capture prints its own world→pixel mapping.** When the save succeeds
 the screenshot tool prints
@@ -125,6 +132,13 @@ These all cost a debugging cycle to find. Do not re-guess them.
 - `Packed*Array` has **no `pop_back()`** (plain `Array` does). Delete with
   `arr.remove_at(arr.size() - 1)` — order does not matter for the plant tables,
   so the code swaps the removed slot to the end first.
+- Assigning a `Packed*Array` to another variable does **not** snapshot it here:
+  `var saved = field.stock` then emptying `field.stock` cell by cell emptied
+  `saved` with it (the self-test's restore printed `store_total 0` after
+  the loop). Snapshot the seed store by reading it — `stock_of(index)` per species
+  — and put it back through the same mutator the game uses (`give_seed`).
+  That also keeps the snapshot honest: it can only contain what the store's own
+  rules allow.
 - `Transform2D.get_scale()` **does** exist. It is how `screenshot_tool.gd` prints
   the stretch factor a capture was rendered at, which the pixel probes need.
 - `Label.text_modulate` **does not exist** in this build ("Identifier
@@ -174,11 +188,15 @@ farm rules listed under "Farm rules the gate enforces" and returns the failures
 it found, which `main.gd` prints as `ERROR: farm self-test failed: …`. A
 screenshot cannot show a rule, so this is where rules live.
 
-Two counters on the `BENCH` line are expectations, not diagnostics — check them
+Four counters on the `BENCH` line are expectations, not diagnostics — check them
 instead of assuming: `layer_cells=1584` counts only `world.layer("ground")`, so
 fence, building, prop and water changes must not move it; `plants=78` is every
 cell of the five planted beds (the fallow plot, `GameWorld.FALLOW_BEDS = 1`,
-holds none). A change in either means the layout changed.
+holds none); `pouch=3 store=65` is the seed store after the start-of-run fill
+(68 authored seeds, three spent into the hand — `store` is `CropField.store_total()`
+and only moves through `take_seed`/`give_seed`, so a verb that invents or drops
+a seed shows up here). A change in any of them means the layout or the store
+rule changed.
 
 `--import` does not parse a tool script attached from code, so after editing
 one of those run `godot --path . --headless --check-only --script
@@ -309,6 +327,19 @@ layer. Nothing in `src/` names a species, a sheet, or a frame count.
 - The flask holds `FLASK_CAP` (3) charges and every watering costs one; standing
   **in** a water tile refills it free (`_fill_flask` reads
   `world.tile_at("water", actor.cell())`) — water is a place you walk to.
+- **Sowing costs a seed** from a store the player can see. `manifest["seeds"]`
+  declares `stock` per species (68 in total — deliberately less than the 78 planted
+  cells, so `out of seeds` is a state the player will reach) and `pouch_cap` (3,
+  next to the counts it must not be confused with, because "the pouch is full" and
+  "the store is empty" are different news). `CropField.take_seed`/`give_seed` are
+  the only moves, `store_total()` is on the BENCH line, and `FarmWork.pick_seed`
+  is the only path that spends into the hand — the number keys and the start-of-run
+  fill both go through it, because a second path would be a second rule. Switching
+  kind returns what the pouch held to the store (`pick_seed(other)` is one verb,
+  not two), and a sowing the sky **refuses** costs nothing: the seed leaves the
+  pouch only when the ground took it, so misreading the sky does not also spend
+  the seed. All four are asserted (`store_total` unchanged by a sow/refusal, a
+  refusal that plants and a refusal that spends both fail the gate).
 - Verbs act along the facing ray: the first plant within `REACH` (3) steps, else
   the first empty tilled cell, and `_is_soil()` reads that back from the ground
   layer instead of copying the bed layout. One press per action (key-edge
@@ -333,6 +364,12 @@ submission only.
 
 ## Deliberately deferred
 
+- **Seed collecting**: reaping does not yet put the harvested plant's seed back
+  into the store. `CropField.give_seed()` is the hook that pass will call, and
+  it is asserted on its own (the store moves by exactly one) so the future
+  pass has an invariant to fit rather than a rule to write. Until it lands,
+  the store only ever shrinks, and `out of seeds` is a state the player has
+  to answer by walking to the bed's sign and picking a different seed.
 - **Palette-LUT day/night shader**: a per-pixel nearest-of-32 search over
   960x540 does not obviously fit the frame budget. Left as a measurement, not
   implemented. Measure before adopting; `CanvasModulate` is the current path.
@@ -541,7 +578,16 @@ submission only.
   relative to the label so it never stretches and the glyphs never touch the
   frame. If the readout grows a longer line, resize the plate in both places
   (generator `-size` + manifest `px`) rather than letting it clip.
-- `tools/run.sh` has **no size flag**: it fixes the window at `--resolution 960x540`,  and the engine's hidpi window returns a larger png (measured: 1890x1014, world (0,0) at  png (177,-74), scale 1.000). Any per-cell measurement must take its offsets from the  `capture: world 0,0 is at png ...` line that run printed, or it silently samples another  cell - a crop offset from a different window size produced a confident wrong count twice.  A `-crop` with an out-of-range offset does not error: it returns a partial tile, so a  cell count that does not sum to 32x32 is the symptom of this mistake.
+- `tools/run.sh` fixes the window at `--resolution 960x540` unless `--fullscreen`
+  is passed, and the window manager decides what that becomes: on this compositor
+  a plain `--play` window now comes back **456x494** - smaller than the base, so
+  `src/tools/screenshot_tool.gd` refuses to write it - while `--fullscreen` returns
+  3840x2160 with world (0,0) at png (1152,536) at scale 1.000. Any per-cell
+  measurement must take its offsets from the `capture: world 0,0 is at png ...`
+  line that run printed, or it silently samples another cell - a crop offset from a
+  different window size produced a confident wrong count twice. A `-crop` with an
+  out-of-range offset does not error: it returns a partial tile, so a cell count
+  that does not sum to 32x32 is the symptom of this mistake.
 - A `CanvasLayer` is placed in **UI space**: `layer.offset` is in window pixels,
   not world ones, so the panel lands at png (12,12) whatever the camera does —
   that is what makes the readout camera-independent. Whether it covers the image
@@ -552,6 +598,57 @@ submission only.
   `parchment` glyphs), which is the whole point of the plate. Acceptable for a
   dev readout; if this ever becomes game UI, anchor it to the content rect
   instead of a fixed corner.
+- The player's two panels live in that **same** layer and inherit its `(12,12)`
+  offset, so `FarmUI.INV_AT = (0, 104)` and `HINT_AT = (0, 216)` are measured from
+  that corner — one plate height (96) plus an 8px gutter — and the panels land at
+  png (12,116) and (12,228) whatever the camera, the sky or `--place` says. Do not
+  add window-size math to them: measured, the whole inventory panel is **byte-identical**
+  (`AE=0`) between a day and a night capture at the same `--at`, so nothing in that
+  column takes the night grade. Stacking is fixed; nothing in this UI is
+  window-relative.
+- The inventory panel (`inv_panel_216x100.png`) puts its numbers **under** the
+  art: seed icons from `manifest["seeds"]["icon"]` at `INV_AT + (8, 8)` on a
+  pitch of `frame_px.x + 8` (the pitch is the frame width plus an 8px gutter, so
+  resizing the art moves the row by itself), the per-species count 4px under each
+  icon, then the `stone_mid` rule the plate draws at row 52, and the pouch line
+  (`pouch 3/3 wheat`) under that rule — the store's counts and the pouch's number
+  are kept apart by the art, not by wording. Proven in a capture: at each of the
+  five slots the pixels equal **that species'** `assets/seeds/seed_<id>_16x16.png`
+  (0 mismatch over its 124 opaque px) and mismatch each other icon by exactly 12
+  px — its accent colour — which is what shows the row really is five different
+  drawings rather than one icon tinted five ways. The `hand_ring_24x24.png`'s
+  188 opaque px match at `icon.position - (4, 4)` for exactly one slot, the one
+  the pouch holds; the ring's ground is transparent so the icon stays readable
+  under it. That move is the whole "switching seed is visible" affordance.
+- The affordance panel answers in the **same colour as the cursor**:
+  `FarmWork.hint_tint` is a palette name (`harvest_gold`/`rust_red`), and that
+  string selects both the brackets' `modulate` and the plate texture
+  (`_kit.ui_hint_panel[tint]`), so the two cannot be out of step. The plates
+  differ **only** in the ring, so switching them changes the answer and nothing
+  else. Measured at `--phase 0.1`: the panel's outer band is 0 px different from
+  the authored `hint_panel_harvest_gold_216x100.png` (all 628 ring px exact);
+  at `--phase 0.9` the same crop is 0 px different from `hint_panel_rust_red…`
+  and exactly `#C14E46` (628 px). A capture of the panel *is* a check of the
+  cursor's colour rule.
+- The key glyph goes in the **well the plate draws** (panel-local x 12..46,
+  y 22..60, `night_base` + `ink`), so the key cell's size comes from art rather
+  than from measuring a font: the glyph label sits at `HINT_AT + (24, 30)` and the
+  prompt starts at `HINT_AT + (56, 30)`. Measured in three captures: the glyph's
+  ink is inside the well every time (x 23..26 for `;`, 25..32 for `K`, 23..26
+  for `J`; y 34..46), and the prompt's first ink pixel is at panel-local x=56 —
+  clear of the well — every time. If a prompt line grows past 173px, resize the
+  plates in the generator (`-size`) and the manifest (`px`) together.
+- Three poses are worth re-shooting whenever the affordance changes, because each
+  one puts a *different* verb under the cursor: `--place 33,25 --facing up --phase
+  0.1` stands in the **fallow plot** (`BED_RECTS[5]` is x 33..38, y 23..25, so
+  row 25 is its last row and facing up walks the ray onto empty tilled cells) and
+  the panel says `J` + `sow that bed` in gold; `--place 26,21 --facing up --phase
+  0.1` points at a plant that is neither ripe nor thirsty and says `;` + `clear it`
+  in gold; the same place at `--phase 0.9` says `K` + `waits for day` in rust.
+  A test or screenshot that stands somewhere else is testing a different verb —
+  this is also why `self_test()` walks one column along before it checks an
+  empty-pouch state: the cell it just sowed is now a plant, so the pose has to
+  move (`plot[1]`) or the "empty pouch" test would be testing plant verbs.
 - The readout's `fps` field is the one value that can break a capture pair:
   the measured rate jitters an 8×9 glyph block inside the plate between runs,
   so under `--fixed-fps` the HUD prints the pinned timestep's rate instead

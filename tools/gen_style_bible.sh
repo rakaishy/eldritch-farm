@@ -676,6 +676,40 @@ magick "$SB/crops/item_bone.png" "$SB/crops/item_tooth.png" "$SB/crops/item_rune
   +append "$SB/crops/harvest_items_3x_96x32.png"
 rm -f "$SB"/crops/item_*.png
 
+# ---------- seed inventory: one sack per species, the store the player draws from ---
+# The farm is interactive from here: sowing costs a seed, so the player has to be
+# able to see how many seeds there are and which seed is in hand. Every icon is
+# the same sack, drawn once, and only the seeds at the mouth change colour, so a
+# row of icons reads as "same object, different seed" instead of five unrelated
+# shapes at 1:1. The seed colour is the palette colour that species' own ripe
+# frame is filled with - wheat's head, a tomato's fruit, a gourd's rind, the
+# moonlily's throat, a bone stalk's vertebrae - and the manifest records the
+# same name, which the check below proves appears in both files. An inventory
+# that showed a colour the plant does not come up in would teach the player
+# nothing. 16px is the size a row of five icons costs in the HUD: 80px.
+mkdir -p "$SB/seeds"
+SEED_ICONS=(
+  "wheat|harvest_gold" "tomato|rust_red" "gourd|timber_light"
+  "moonlily|bio_teal" "bone_stalk|bone"
+)
+for entry in "${SEED_ICONS[@]}"; do
+  id="${entry%%|*}"
+  seeds=$(get "${entry##*|}")
+  # Rectangles and points only: a sack is a stepped outline, and a 16px form
+  # drawn with `ellipse` in this build loses half its pixels to antialiasing
+  # (see the note in oval()). Mouth above the tie, seeds above the mouth: the
+  # open top of a bag is the part that has to read, so it is the widest band.
+  magick -size 16x16 xc:none \
+    -fill "$(get bone)" -draw "rectangle 4,5 11,14 rectangle 3,7 12,13" \
+    -fill "$(get stone_mid)" -draw "rectangle 3,7 3,13" \
+    -fill "$(get parchment)" -draw "rectangle 12,7 12,12" \
+    -fill "$(get timber_dark)" -draw "rectangle 4,4 11,4" \
+    -fill "$(get worked_wood)" -draw "rectangle 5,2 10,3" \
+    -fill "$(get stone_shadow)" -draw "point 6,10 point 8,10 point 10,10" \
+    -fill "$seeds" -draw "rectangle 5,0 6,1 rectangle 9,0 10,1 rectangle 7,1 8,2" \
+    "$SB/seeds/seed_${id}_16x16.png"
+done
+
 # ---------- actor: 4 facing rows x 6 walk frames, one shared 96px cell ----------
 # The facing rows are the point of this pass. One right-facing row plus flip_h
 # cannot say which way the player is walking, and the 2.5D read only works if
@@ -938,6 +972,50 @@ magick -size 480x96 xc:"$(get stone_mid)" \
   -fill "$(get ink)" -draw "rectangle 2,2 477,93" \
   "$SB/ui/hud_panel_480x96.png"
 
+# ---------- affordance plates: the inventory and "which key does this" ----------
+# These two panels are what make the farm interactive: a count of what the
+# player has, and a prompt that names the key to press at the cursor. Both are
+# opaque plates for the same reason the readout is - the field behind them is
+# graded at night and lit by the lantern pools, so a translucent plate would
+# change its own contrast depending on where in the world it happens to sit.
+# Sizes are measured, not guessed, exactly like the HUD plate: the theme's
+# label metrics at font_size 13 draw 13px glyph bands on a 21px pitch in this
+# build, and the widest of the prompt and count lines came back 173px, so a
+# 216x100 plate carries one icon row of five 16px glyphs on a 24px pitch (glyph
+# top at 8, the one-line count label under it) above a stone_mid rule drawn at
+# row 52, with the pouch line below that rule - the counts and the pouch are two
+# different numbers, and the plate says so. Nothing clips at either edge. If a
+# prompt grows a longer line, resize the plate here and inv_px/hint_px together.
+# The two hint plates differ only in the ring colour, which is the same
+# harvest_gold/rust_red language the aim cursor uses: gold means the key shown
+# will work here, rust means the farm refuses it and the text says why. Each
+# plate also draws a key well - a night_base-framed slot at x 12..46, y 22..60
+# - because the key glyph is drawn inside it and the prompt starts at x 56. That
+# is what lets the panel print a key without measuring a font at runtime: the
+# glyph's cell and the text's start are authored, not computed.
+# The hand ring marks which icon the pouch is holding, and is the one plate
+# drawn with a transparent ground: it has to sit over a seed sack, not hide it.
+# Everything here is rectangle draws - this build antialiases a stroked line.
+magick -size 216x100 xc:"$(get stone_mid)" \
+  -fill "$(get night_base)" -draw "rectangle 1,1 214,98" \
+  -fill "$(get ink)" -draw "rectangle 2,2 213,97" \
+  -fill "$(get stone_mid)" -draw "rectangle 8,52 207,52" \
+  "$SB/ui/inv_panel_216x100.png"
+for ring in harvest_gold rust_red; do
+  magick -size 216x100 xc:"$(get stone_mid)" \
+    -fill "$(get $ring)" -draw "rectangle 0,0 215,99" \
+    -fill "$(get night_base)" -draw "rectangle 1,1 214,98" \
+    -fill "$(get ink)" -draw "rectangle 2,2 213,97" \
+    -fill "$(get night_base)" -draw "rectangle 12,22 46,60" \
+    -fill "$(get ink)" -draw "rectangle 13,23 45,59" \
+    "$SB/ui/hint_panel_${ring}_216x100.png"
+done
+magick -size 24x24 xc:none -fill "$(get bone)" \
+  -draw "rectangle 0,0 23,1 rectangle 0,22 23,23 rectangle 0,2 1,21 rectangle 22,2 23,21" \
+  -fill "$(get parchment)" \
+  -draw "rectangle 2,2 4,2 rectangle 19,2 21,2 rectangle 2,21 4,21 rectangle 19,21 21,21" \
+  "$SB/ui/hand_ring_24x24.png"
+
 # ---------- import manifest: drives the TileMapLayer setup in code ----------
 # The colour table is embedded from the same P array the art is drawn with, so
 # game code reads names ("lantern_amber"), never hex literals, and the table
@@ -971,13 +1049,13 @@ cat > "$SB/manifest.json" <<JSON
       "note": "hearth_32x32 is the open fire on the patio: 32px so its base sits on the ground line, and the light anchor points at its firebox, not its middle. window_32x32 replaces a wall cell and carries the wall's planks behind the frame; its anchor is the glass centre. barrel_32x32 is a kept thing, stamped against a wall, never in open ground" },
     { "name": "crops",       "dir": "crops", "sets": ["wheat_6stage_192x48","tomato_6stage_192x48","gourd_6stage_192x48","moonlily_6stage_192x48","bone_stalk_6stage_192x48"],
       "frames": 6, "frame_px": [32, 48], "frame": "growth_stage 0..5",
-      "species_note": "phase=day grows and may be sown only while the sky is up, phase=night only after the grade comes in; yield=self means the plant's own head, otherwise the names come from this manifest's harvest layer items list. The day trio deliberately shares one 18s cadence so a beds capture still diffs to zero against the previous run; per-crop timings are a tuning pass.",
+      "species_note": "phase=day grows and may be sown only while the sky is up, phase=night only after the grade comes in; yield=self means the plant's own head, otherwise the names come from this manifest's harvest layer items list. The day trio deliberately shares one 18s cadence so a beds capture still diffs to zero against the previous run; per-crop timings are a tuning pass. seed_colour is the palette colour that species' own ripe frame is filled with, and it is also the colour drawn at the mouth of that species' seed sack: the manifest check proves the name appears in both files. stock is how many seeds the store starts with, deliberately less than the number of planted cells, so the farm can run out and say so; reaping returns seeds to the store in the seed-collecting pass, not here.",
       "species": [
-        { "id": "wheat",      "set": "wheat_6stage_192x48",  "phase": "day",   "stage_seconds": 18, "yield": ["self"] },
-        { "id": "tomato",     "set": "tomato_6stage_192x48", "phase": "day",   "stage_seconds": 18, "yield": ["self"] },
-        { "id": "gourd",      "set": "gourd_6stage_192x48",  "phase": "day",   "stage_seconds": 18, "yield": ["self"] },
-        { "id": "moonlily",   "set": "moonlily_6stage_192x48", "phase": "night", "stage_seconds": 14, "yield": ["tooth", "rune"] },
-        { "id": "bone_stalk", "set": "bone_stalk_6stage_192x48", "phase": "night", "stage_seconds": 11, "yield": ["bone"] }
+        { "id": "wheat",      "set": "wheat_6stage_192x48",  "phase": "day",   "stage_seconds": 18, "yield": ["self"], "seed_colour": "harvest_gold", "stock": 24 },
+        { "id": "tomato",     "set": "tomato_6stage_192x48", "phase": "day",   "stage_seconds": 18, "yield": ["self"], "seed_colour": "rust_red", "stock": 18 },
+        { "id": "gourd",      "set": "gourd_6stage_192x48",  "phase": "day",   "stage_seconds": 18, "yield": ["self"], "seed_colour": "timber_light", "stock": 12 },
+        { "id": "moonlily",   "set": "moonlily_6stage_192x48", "phase": "night", "stage_seconds": 14, "yield": ["tooth", "rune"], "seed_colour": "bio_teal", "stock": 8 },
+        { "id": "bone_stalk", "set": "bone_stalk_6stage_192x48", "phase": "night", "stage_seconds": 11, "yield": ["bone"], "seed_colour": "bone", "stock": 6 }
       ],
       "note": "rendered as pooled Sprite2D plants, not tilemap cells, so growth frames and Y-sort stay exact" },
     { "name": "harvest",     "dir": "crops", "sets": ["harvest_items_3x_96x32"],
@@ -985,6 +1063,12 @@ cat > "$SB/manifest.json" <<JSON
       "items": ["bone", "tooth", "rune"],
       "note": "what a night crop comes up holding: a vertebra, a tooth, a carved stone. Day crops yield their own head, so they need no object here." }
   ],
+  "seeds": {
+    "dir": "seeds", "icon": "seed_<species id>_16x16", "frame_px": [16, 16],
+    "hand_keys": "12345",
+    "pouch_cap": 3,
+    "note": "the store the player sows from, one sack icon per species in the order of layers[crops].species: sowing costs a seed from that species' stock, and the number keys are read from hand_keys rather than assumed, so the inventory panel, FarmWork's edge detection and this string have one source. The sack is identical in every icon and only the seeds at its mouth change colour, in that species' seed_colour; the check proves that colour is also present in the species' own ripe frame, which is what makes an inventory row teach the player which seed it is. pouch_cap mirrors the flask's cap: a seed pouch is a container of the same size, and a spent one is a state the farm says no about."
+  },
   "characters": [
     { "name": "walk_${FRAMES}f_${SW}x${SH}", "dir": "characters", "frames": ${FRAMES}, "rows": ${#ROWS[@]},
       "row_dir": ${row_json}, "frame_px": [${CELL}, ${CELL}], "frame": "walk 0..5, one row per facing",
@@ -993,7 +1077,12 @@ cat > "$SB/manifest.json" <<JSON
   ],
   "light": { "texture": "light_glow_128x128", "tint": "lantern_amber" },
   "fx": [ "light_glow_128x128", "cursor_32x32" ],
-  "ui": { "panel": "hud_panel_480x96", "px": [480, 96], "frame": "plate for the dev readout",
+  "ui": { "panel": "hud_panel_480x96", "px": [480, 96],
+    "inv_panel": "inv_panel_216x100", "inv_px": [216, 100],
+    "hint_panels": { "harvest_gold": "hint_panel_harvest_gold_216x100", "rust_red": "hint_panel_rust_red_216x100" },
+    "hint_px": [216, 100],
+    "hand_ring": "hand_ring_24x24", "hand_px": [24, 24],
+    "frame": "plates for the readout, the inventory and the affordance hint; px is the size each was drawn at, and the game draws them at 1:1 only",
     "note": "the text plate is opaque ink so the canvas grade cannot dim the readout with the field behind it; sized from the measured label metrics for the four lines the readout can print, including the refusal line, so it is never stretched and never clips a line" }
 }
 JSON
@@ -1058,6 +1147,85 @@ for character in manifest["characters"]:
 for name in manifest["fx"]:
     check("fx", name)
 check("ui", manifest["ui"]["panel"])
+# The rest of the ui plates are checked after `colours()` exists, because the
+# hint plates get a colour claim checked against their own pixels as well as an
+# existence one.
+ui_cfg = manifest["ui"]
+for extra in ("inv_panel", "hand_ring"):
+    check("ui", ui_cfg[extra])
+for plate_name in ui_cfg["hint_panels"].values():
+    check("ui", plate_name)
+
+def colours(sub, name, box=None):
+    # The same histogram the renderer would produce: the file's own pixels. `box`
+    # crops one frame out of a sheet so a claim about "the ripe frame" is about
+    # those pixels and not about the whole sheet.
+    path = os.path.join(root, sub, name + ".png")
+    args = ["magick", path]
+    if box:
+        args += ["-crop", box, "+repage"]
+    args += ["-depth", "8", "-format", "%c", "histogram:info:-"]
+    out = subprocess.run(args, capture_output=True, text=True)
+    return set(re.findall(r"#([0-9A-Fa-f]{6})", out.stdout))
+
+colours_by_name = {value.upper(): key for key, value in manifest["colors"].items()}
+crops_layer = None
+for layer in manifest["layers"]:
+    if layer["name"] == "crops":
+        crops_layer = layer
+seeds = manifest["seeds"]
+frames = int(crops_layer["frames"])
+fw, fh = [int(v) for v in crops_layer["frame_px"]]
+species = crops_layer["species"]
+if len(seeds["hand_keys"]) != len(species):
+    bad.append("hand_keys does not have one key per species")
+if not isinstance(seeds.get("pouch_cap"), int) or seeds["pouch_cap"] <= 0:
+    # The pouch is the other half of the rule that sowing costs something: a
+    # missing or zero cap means the code's `pouch_cap` assertion fires at load
+    # and nothing in the manifest told us.
+    bad.append("seeds.pouch_cap must be a positive integer")
+for spec in species:
+    if not isinstance(spec.get("stock"), int) or spec["stock"] < 0:
+        bad.append("species has no usable stock count: %s" % spec["id"])
+for spec in species:
+    icon = "seed_%s_16x16" % spec["id"]
+    if check(seeds["dir"], icon):
+        icon_colours = colours(seeds["dir"], icon)
+        colour_name = spec["seed_colour"]
+        # the histogram prints bare hex digits (`#D7CDB4FF` for a pixel), so the
+        # palette value's leading `#` has to go before the comparison or every
+        # icon fails it.
+        hexvalue = manifest["colors"][colour_name].upper().lstrip("#")
+        if hexvalue not in icon_colours:
+            bad.append("seed sack has no %s pixels: %s" % (colour_name, icon))
+        ripe = colours("crops", spec["set"], "%dx%d+%d+0" % (fw, fh, fw * (frames - 1)))
+        if hexvalue not in ripe:
+            bad.append("seed colour is not in the species' own ripe frame: %s" % spec["id"])
+
+# --- the affordance plates: keyed by a colour, sized by the manifest ----------
+# The game picks a hint plate with the same palette name it uses to tint the
+# aim cursor, so the key has to be a colour that exists and the plate has to
+# draw that colour: two plates that come back the same pixels cannot answer
+# "will this key work" differently. A plate's declared `px` is also compared
+# with its own filename here, because the loader asserts the same claim later
+# and a mismatch is a clipped line of text in a capture, not an error.
+def declared_px(name, declared):
+    claim = re.search(r"_(\d+)x(\d+)$", name)
+    if (not claim or int(declared[0]) != int(claim.group(1))
+            or int(declared[1]) != int(claim.group(2))):
+        bad.append("manifest px disagrees with the plate's own name: %s" % name)
+
+for tint, plate_name in ui_cfg["hint_panels"].items():
+    if tint not in manifest["colors"]:
+        bad.append("hint plate is keyed by a colour the palette does not have: %s" % tint)
+        continue
+    hexvalue = manifest["colors"][tint].upper().lstrip("#")
+    if hexvalue not in colours("ui", plate_name):
+        bad.append("hint plate does not draw the colour it is keyed by: %s" % plate_name)
+for name, key in (("panel", "px"), ("inv_panel", "inv_px"), ("hand_ring", "hand_px")):
+    declared_px(ui_cfg[name], ui_cfg[key])
+for plate_name in ui_cfg["hint_panels"].values():
+    declared_px(plate_name, ui_cfg["hint_px"])
 
 if bad:
     print("\n".join(bad))
