@@ -423,11 +423,17 @@ submission only.
   `PointLight2D` uses, so the glass is the light source rather than a lamp drawn
   inside it. Proven at cell (20,15) in a day capture: 190 `ink`, 26
   `water_mid2`, 8 `lantern_amber`, 24 `chisel_hi` pixels - exactly the counts
-  the art draws - and the pane holds its light at night (0.99 day→night
-  ratio at the glass, 0.44 two cells away, 0.35 in the far field, which is
-  the unlit grade). Re-measured with a worker standing on the deck at (24,17):
-  the unobstructed window still reads those counts exactly, because the pool
-  lights nothing by day - see the light-pool bullet.
+   `assets/props/window_32x32.png` draws, which is what "unmodulated" means here.
+   At night the glass is the **brightest** cell on the facade: mean grey 84, against
+   33 two cells east (a wall cell with no light) and 15 in the far field, where
+   those cells read 54/58/15 by day. The light lifts the pane *above* its own
+   daylight value while everything outside its radius falls to the grade - that
+   is the proof the light is in the glass and not painted into it.
+   Measuring a cell by hand: crop `32x32+X+Y` with `X = 177 + cell.x*32`,
+   `Y = -74 + cell.y*32` for the current 1890x1014 capture (the offsets come
+   from the run's own `capture: world 0,0 is at png ...` line, never from a
+   remembered value), and take the mean with `-colorspace Gray -resize 1x1!
+   -depth 8 txt:-`: `%[fx.mean]` is not a usable token in this ImageMagick.
 - `barrel_32x32` leans against the wall's **right corner** on the wall's own
   base row. A kept thing has to touch a building: the same prop in open ground
   reads as a boulder (a barrel at 32px is a brown cylinder with no context).
@@ -535,6 +541,7 @@ submission only.
   relative to the label so it never stretches and the glyphs never touch the
   frame. If the readout grows a longer line, resize the plate in both places
   (generator `-size` + manifest `px`) rather than letting it clip.
+- `tools/run.sh` has **no size flag**: it fixes the window at `--resolution 960x540`,  and the engine's hidpi window returns a larger png (measured: 1890x1014, world (0,0) at  png (177,-74), scale 1.000). Any per-cell measurement must take its offsets from the  `capture: world 0,0 is at png ...` line that run printed, or it silently samples another  cell - a crop offset from a different window size produced a confident wrong count twice.  A `-crop` with an out-of-range offset does not error: it returns a partial tile, so a  cell count that does not sum to 32x32 is the symptom of this mistake.
 - A `CanvasLayer` is placed in **UI space**: `layer.offset` is in window pixels,
   not world ones, so the panel lands at png (12,12) whatever the camera does —
   that is what makes the readout camera-independent. Whether it covers the image
