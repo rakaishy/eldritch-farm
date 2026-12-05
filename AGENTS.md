@@ -254,12 +254,14 @@ bogus cross-file type errors.
 - Helpers are strict: `speckle FILE N C1 C2 C3` needs all five arguments
   (`set -u` → `line 70: $5: unbound variable`, and nothing after that line runs).
   Pass three ramp colours and control subtlety with `N`.
-- `montage -geometry` must name the cell size of the **largest** input, so a
-  sheet with 32 and 64px art comes out as a 64px grid (`tiles_sheet_256x192.png`
-  is 24 parts at 8 columns, `build_kit_sheet_224x128.png` is 14 parts at 7) and
-  the filename stays a geometry assertion the loader checks. The column count
-  moves with the part list: a multiple of it keeps the contact sheet's last row
-  from being ragged, which is where a reviewer compares baselines.
+- `montage -geometry` must name the cell, and the cell is the largest input on
+  **each axis** — the tile sheet's inputs are all 32 wide but the tall art is
+  64, so the cell is 32x64 and a 7-column tile sheet comes out 224x256
+  (`tiles_sheet_224x256.png` is 28 parts at 7 columns, `build_kit_sheet_224x128.png`
+  is 14 parts at 7) and the filename stays a geometry assertion the loader
+  checks. The column count moves with the part list, and the part count is a
+  multiple of it so the contact sheet has no ragged last row - which is where a
+  reviewer compares the baselines of the tall parts against each other.
 - The manifest check asserts every declared tile exists, is non-blank
   (`%[mean] > 0`) and matches its declared size; a missing or blank tile fails
   the generator instead of showing up as a hole in a render.
@@ -451,13 +453,18 @@ submission only.
   `--place 10,17 --facing left`: the vertical rail run stops at row 16 and
   resumes at row 18, and the cobbles run through the gap.
 - The road to it reuses the **lane's own `path_stone`**, asked one way through
-  `_is_road(x, y)` and listed as `world.road_cells`: x `ROAD_END`(2)..`GATE_X`
-  on row 17 plus the lane column. A second stone tile for a second route reads
-  as two roads; one cobbled line from the door, west through the gate and into
-  the trees is the route, and it is what the user's "where is the door?" asks
-  for. Every declared cell is `path_stone` and flood-reachable from its own
-  ends — the gate asserts both, because a path that only *looks* walkable
-  in a still is not.
+  `_is_road(x, y)` and listed exactly once per cell as `world.road_cells`: the
+  lane column at `GATE_X` (rows 17..30) plus the yard row from `ROAD_END`(2)
+  up to but **not** including `GATE_X`, because that cell is the crossing both
+  legs share and a list anything iterates as a set of cells has to be a set
+  (measured with the old range: 35 entries, 34 cells). The route therefore
+  spans x 2..22 on row 17 and down to row 30. A second stone tile for a
+  second route reads as two roads; one cobbled line from the cottage door,
+  west through the gate and into the trees is the route, and it is what the
+  user's "where is the door?" asks for. Every declared cell is `path_stone`,
+  the list has no duplicates, and the whole thing is flood-reachable from its
+  own ends — the gate asserts all three, because a path that only *looks*
+  walkable in a still is not.
 - The wood is `WOOD := Rect2i(1, 2, 13, 16)` and its floor is a **ground
   tile** — `leaf_litter`, `leaf_litter_2`, phase picked by `_hash(x, y) %
   litter.size()` — stamped over the whole rect *including the row the road

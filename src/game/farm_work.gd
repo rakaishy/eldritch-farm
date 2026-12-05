@@ -864,6 +864,14 @@ func self_test() -> PackedStringArray:
 		road_here[road_cell] = true
 		lo = Vector2i(mini(lo.x, road_cell.x), mini(lo.y, road_cell.y))
 		hi = Vector2i(maxi(hi.x, road_cell.x), maxi(hi.y, road_cell.y))
+	# The list is a set of cells or it is not a route: a cell counted twice
+	# makes the length a lie about how long the walk is, and every consumer
+	# that iterates it treats it as a set, so the count is asserted rather
+	# than assumed. (The duplicate this found was the lane's own crossing cell
+	# being appended by both legs.)
+	if world.road_cells.size() != road_here.size():
+		fails.append("the route lists %d cells for %d cobbles, so it is not a set" % [
+			world.road_cells.size(), road_here.size()])
 	var west_end := Vector2i(lo.x, world.YARD_ROW)
 	var south_end := Vector2i(world.GATE_X, hi.y)
 	var reached: Dictionary[Vector2i, bool] = {}

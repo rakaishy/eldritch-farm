@@ -147,10 +147,13 @@ func _author_ground() -> void:
 	# player following the cobbles out of the door would have to work out at
 	# every junction whether the road continues. It runs along the same row as
 	# the door and the patio, west through the opening in the west fence and
-	# on into the trees, so one drawing answers "the way out" and "the way to
 	# the trees". The whole route is `_is_road`, which lays the wood's floor
-	# around it and `road_cells` lists it for the self-check.
-	for x in range(ROAD_END, GATE_X + 1):
+	# around it and `road_cells` lists it for the self-check. The leg stops
+	# short of `GATE_X`: that cell is the crossing the lane already lists, so
+	# stamping it again is harmless but appending it again makes the list lie
+	# about how long the route is, and a list anything iterates as a set of
+	# cells has to be a set.
+	for x in range(ROAD_END, GATE_X):
 		var road_cell := Vector2i(x, YARD_ROW)
 		_stamp(ground, road_cell, "ground", "path_stone", false)
 		road_cells.append(road_cell)
