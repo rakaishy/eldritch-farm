@@ -464,7 +464,50 @@ submission only.
   user's "where is the door?" asks for. Every declared cell is `path_stone`,
   the list has no duplicates, and the whole thing is flood-reachable from its
   own ends — the gate asserts all three, because a path that only *looks*
-  walkable in a still is not.
+  walkable in a still is not. **Cobbles are not a route if something stands
+  on them**: the user's "a sign blocks the west-side exit and there is no
+  transition into the other area" is one bug, not two — the bed sign,
+  `sign_post` (32x32, solid) at `BED_RECTS[0].position + (1,-1)` = **(18,17)**,
+  sat in the only crossing on the row the west fence opens on. `tile_at("ground",
+  ...)` still read `path_stone` there, so the tile/list/flood assertions all
+  passed while the player could not move: solidity is not a ground tile, and
+  no amount of tile-checking sees it. Fixed by moving the sign to
+  `Vector2i(BED_RECTS[0].end.x, BED_RECTS[0].position.y)` = (21,18) — one cell
+  east of the bed's own corner, off the walking line — never by making signage
+  walk-through: a prop you walk through is a decal. The gate now asks `world.open()` for
+  **every** `road_cells` entry and names the first blocker, then walks the
+  route with the actor's own `_walk`: from `GATE_X+1` west until inside
+  `WOOD`, back east onto cobbles, and it asserts the walk actually stood in
+  the gate cell (a walk that slipped around the fence found a different,
+  unlit way). Measured before the fix, the solid-cell probe printed `18,17`.
+- A sign is a **solid prop, so it stands beside the bed, not in front of the
+  lane**, and that is proven in a capture: at `--place 24,17 --facing left`,
+  cells (10,17), (16,17) and (18,17) are all `AE=0` against
+  `assets/tiles/path_stone.png` — the cobbles run unbroken through the gate
+  and the old sign cell is road again — while (21,18) draws the sign's own
+  art at its exact counts (55 `#3C281C`, 268 `#A8794C`, 87 `#E9E2CF`) over
+  grass, i.e. it is still in the world, just out of the way. The same framing
+  at `--phase 0.9` keeps the door legible after dark, which is the mouth-lamp
+  measurement already recorded below (`(16,17)` holds 45 of its 69 day value
+  while the wood's road and the field fall to a third) — the sign move did not
+  change it, and it is re-measured here because the framing changed.
+- The self-check finds the wood's door **from the fence, not from a
+  constant**: a cell on `YARD_ROW` whose two vertical neighbours carry a wall
+  while it carries none is the opening, there must be **exactly one** (two
+  holes on the road's row is a second gate with no road to it), and its
+  jambs must be `fence_post_v` uprights rather than any wall. The road is
+  then required to have cobbles on **both sides** of that cell, so a door
+  that is not on the route, or lamps marking a fence the road never crosses,
+  fails as itself instead of as a mystery "I can't get there". The wood's
+  mouth lamps are counted **around** the door (`build_kit` `lantern_post_32x64`
+  within two cells of it) rather than on a named row, because the authoring
+  deliberately offsets them off the crossing row — a lamp is solid and its
+  bounding rect marks the row it draws over as solid too, so a symmetric
+  pair based on the crossing row walls the door it flanks.
+- **A walk probe must start dead centre of a cell.** A position at
+  `Grid.feet_px(cell)` sits on the baseline, and `px_cell` of a baseline reads
+  the row below: a probe meant to test row 17 reported itself at (21,18) and
+  "blocked" for the wrong reason. Use `cell * TILE + TILE * 0.5`.
 - The wood is `WOOD := Rect2i(1, 2, 13, 16)` and its floor is a **ground
   tile** — `leaf_litter`, `leaf_litter_2`, phase picked by `_hash(x, y) %
   litter.size()` — stamped over the whole rect *including the row the road

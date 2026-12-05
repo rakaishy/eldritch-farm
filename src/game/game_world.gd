@@ -401,8 +401,12 @@ func _author_cottage() -> void:
 		# the glass of a 64px post sits 44px above its base, and the light has to
 		# come from the glass, not the middle of the prop
 		light_anchors.append(Grid.feet_px(cell) + Vector2(0, -44))
-	# A bed gets a sign, not a light.
-	_stamp(build_kit, Vector2i(BED_RECTS[0].position.x + 1, BED_RECTS[0].position.y - 1), "build_kit", "sign_post", true)
+	# A bed gets a sign, not a light, and the sign stands one cell east of the
+	# bed's near corner rather than in front of it: a prop is solid, and the
+	# cell above the bed is the row the road, the patio and the door all share,
+	# so signage there is the obstruction the player reports as "there is no
+	# way into the other area".
+	_stamp(build_kit, Vector2i(BED_RECTS[0].end.x, BED_RECTS[0].position.y), "build_kit", "sign_post", true)
 
 
 func _author_wilds() -> void:

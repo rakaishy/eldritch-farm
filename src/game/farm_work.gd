@@ -839,15 +839,55 @@ func self_test() -> PackedStringArray:
 	# tiles the render draws, the same shape `_is_soil` is checked with, so a
 	# layout edit that quietly removes the opening or a stretch of cobbles fails
 	# here instead of becoming another report that the wood is hard to find.
-	var door := world.WEST_GATE
-	if not world.tile_at("walls", door).is_empty():
-		fails.append("the west fence has no opening on the road's row")
-	elif not world.open(door):
-		fails.append("the wood's door is not something the player can walk through")
-	elif world.tile_at("walls", door + Vector2i(0, -1)) != "fence_post_v":
-		fails.append("the wood's door has no jamb above it")
-	elif world.tile_at("walls", door + Vector2i(0, 1)) != "fence_post_v":
-		fails.append("the wood's door has no jamb below it")
+	# The door is a hole in the fence line, read from the fence itself rather
+	# than from a constant: the walls layer runs a vertical line of fence along
+	# one column, and the cell of that column on the road's row whose two
+	# neighbours carry a wall while it carries none is the opening. If the
+	# fence closes up no door is found and this says so; if it moves, the test
+	# follows it. More than one hole on the road's row is a second gate with
+	# no road to it, which is the same complaint in the other direction.
+	var door_cols: Array[int] = []
+	for x in range(Grid.WORLD_TILES.x):
+		var above := world.tile_at("walls", Vector2i(x, world.YARD_ROW - 1))
+		var below := world.tile_at("walls", Vector2i(x, world.YARD_ROW + 1))
+		if above.is_empty() or below.is_empty():
+			continue
+		if not world.tile_at("walls", Vector2i(x, world.YARD_ROW)).is_empty():
+			continue
+		door_cols.append(x)
+	if door_cols.size() != 1:
+		fails.append("the road crosses %d fences on its own row, not one" % door_cols.size())
+	var west_door := Vector2i(world.WEST_GATE.x, world.YARD_ROW)
+	if door_cols.size() == 1:
+		west_door = Vector2i(door_cols[0], world.YARD_ROW)
+		if not world.open(west_door):
+			fails.append("the wood's door is not something the player can walk through")
+		# The jambs are the heavy uprights, not just any wall: a run of two
+		# rails with only corner posts reads as a wire strung across the
+		# paddock, and the gap it leaves is not a gate.
+		for jamb_y in [world.YARD_ROW - 1, world.YARD_ROW + 1]:
+			if world.tile_at("walls", Vector2i(west_door.x, jamb_y)) != "fence_post_v":
+				fails.append("the wood's door has no jamb at %d,%d" % [
+					west_door.x, jamb_y])
+	# The wood is entered after dark and the wood's plants are the night pair,
+	# so the road has to be lit at its mouth. Measured in a capture: the gate
+	# cell falls from mean 68.8 by day to 45.3 at night, a ratio of 0.66,
+	# while the wood's own road and the far field fall to 0.33 - and both are
+	# 68.8 by day, which is what makes that ratio mean "lit" and not "bright
+	# tile". Re-measure if this ever moves.
+	# Flanking the opening, not standing in it: a lamp is solid, so a post
+	# based on the crossing row would put its own body in the road (tall art
+	# marks the row it draws over as solid as well as its base, which is why
+	# the two posts here are deliberately NOT mirror images of each other).
+	# Counted in the cells around the door rather than by a named row, so the
+	# check follows whichever offset the layout needs.
+	var mouth_lamps := 0
+	for y in range(world.YARD_ROW - 2, world.YARD_ROW + 3):
+		for x in range(west_door.x - 2, west_door.x + 3):
+			if world.tile_at("build_kit", Vector2i(x, y)) == "lantern_post_32x64":
+				mouth_lamps += 1
+	if mouth_lamps < 2:
+		fails.append("the wood's road has no lamp at its mouth")
 	if world.road_cells.size() < 12:
 		fails.append("there is no route worth calling a road")
 	# The route as a walk, not as a rectangle: flood the cobbles from one end
@@ -857,13 +897,19 @@ func self_test() -> PackedStringArray:
 	# cells themselves, so the test follows the layout rather than copying it.
 	var road_here: Dictionary[Vector2i, bool] = {}
 	var lo := Vector2i(4096, 4096)
-	var hi := Vector2i(-4096, -4096)
 	for road_cell in world.road_cells:
 		if world.tile_at("ground", road_cell) != "path_stone":
 			fails.append("a road cell is not cobbles at %d,%d" % [road_cell.x, road_cell.y])
+		# Cobbles are not a route if something stands on them: the player's
+		# complaint is "there is no way into the other area", and a solid prop
+		# in the walking line is exactly that. Solidity is not a ground tile, so
+		# no amount of tile-checking sees it - the cell has to be asked about
+		# as a place to stand, and the first blocker named, not just counted.
+		elif not world.open(road_cell):
+			fails.append("the route is stood in at %d,%d, so it is not a way through" % [
+				road_cell.x, road_cell.y])
 		road_here[road_cell] = true
 		lo = Vector2i(mini(lo.x, road_cell.x), mini(lo.y, road_cell.y))
-		hi = Vector2i(maxi(hi.x, road_cell.x), maxi(hi.y, road_cell.y))
 	# The list is a set of cells or it is not a route: a cell counted twice
 	# makes the length a lie about how long the walk is, and every consumer
 	# that iterates it treats it as a set, so the count is asserted rather
@@ -873,7 +919,6 @@ func self_test() -> PackedStringArray:
 		fails.append("the route lists %d cells for %d cobbles, so it is not a set" % [
 			world.road_cells.size(), road_here.size()])
 	var west_end := Vector2i(lo.x, world.YARD_ROW)
-	var south_end := Vector2i(world.GATE_X, hi.y)
 	var reached: Dictionary[Vector2i, bool] = {}
 	var queue: Array[Vector2i] = [west_end]
 	var dirs: Array[Vector2i] = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
@@ -888,8 +933,60 @@ func self_test() -> PackedStringArray:
 	if reached.size() != road_here.size():
 		fails.append("the road is broken: only %d of %d cobbles are reachable" % [
 			reached.size(), road_here.size()])
-	elif not world.open(west_end) or not world.open(south_end):
-		fails.append("the road's own ends are not places to stand")
+	# A door is on the route or it is a hole in a fence somewhere else. Neither
+	# the door's own cell nor the lamps' columns say which, so the test asks
+	# for cobbles on both sides of it - a crossing has a road running through
+	# it - and the walk below then proves the player can use it.
+	if not road_here.has(Vector2i(west_door.x - 1, west_door.y)) \
+			or not road_here.has(Vector2i(west_door.x + 1, west_door.y)):
+		fails.append("the wood's door is not on the road: the cobbles do not continue through it")
+	# The route is then walked by the thing that walks: `open()` per cell says
+	# every cell is passable on its own, and the flood says they form a line,
+	# but the player's feet test a BOX across cell boundaries, so a one-cell
+	# door with a solid jamb either side can still be a wall in practice. Only
+	# the actor's own `_walk` knows that, so the transition is asserted by
+	# walking it - out of the paddock, into the wood, and back - and a layout
+	# edit that pinches the door fails here instead of in a player's report.
+	var walk_pose := actor.position
+	var walk_facing := actor.facing_name
+	# Start on the cobbles just inside the fence, dead centre of the cell: a
+	# position on a cell boundary samples the row next to it and tests a road
+	# the player is not standing on. Start at the cottage end, not near the
+	# gate: the player follows the whole cobbled line, so a prop anywhere on
+	# it has to stop the test, not only one beside the gate.
+	actor.position = Vector2(
+		(world.GATE_X + 1) * Grid.TILE + Grid.TILE * 0.5,
+		world.YARD_ROW * Grid.TILE + Grid.TILE * 0.5)
+	var step_px := Actor.SPEED / 60.0 # one frame's step at the run's fixed fps
+	var into_wood := false
+	var walked := 0
+	var saw_gate := false
+	while walked < 900 and not into_wood:
+		actor._walk(Vector2(-step_px, 0.0))
+		walked += 1
+		# The route has to go through the authored opening, not leak around a
+		# fence: if the walk never stood in the gate cell it found some other
+		# way through, which is a different (and unlit) way.
+		if actor.cell() == west_door:
+			saw_gate = true
+		into_wood = Grid.contains(world.WOOD, actor.cell())
+	if not into_wood:
+		fails.append("walking west from the door never reaches the wood: stopped at %d,%d" % [
+			actor.cell().x, actor.cell().y])
+	elif not saw_gate:
+		fails.append("the walk into the wood did not pass through its gate")
+	var back_out := false
+	walked = 0
+	while walked < 900 and not back_out:
+		actor._walk(Vector2(step_px, 0.0))
+		walked += 1
+		back_out = actor.cell().x > world.FARMSTEAD.position.x \
+			and world.tile_at("ground", actor.cell()) == "path_stone"
+	if not back_out:
+		fails.append("the wood's door does not lead back into the paddock: stopped at %d,%d" % [
+			actor.cell().x, actor.cell().y])
+	actor.position = walk_pose
+	actor.facing_name = walk_facing
 	for forage_cell in world.forage_cells:
 		if not world.grows_wild(forage_cell):
 			fails.append("a forage cell is not the wood's ground at %d,%d" % [
@@ -985,19 +1082,20 @@ func self_test() -> PackedStringArray:
 		elif field.ripe(gathered):
 			fails.append("a gathered plant went on holding its seed")
 	# A trunk is not something you walk through, and the wood's floor is only
-	# a place because its edges are not: inside the bounds the forage cells
-	# imply (taken from those cells, so the test follows the layout instead of
-	# copying a rectangle) anything the walls layer draws as a tree has to
-	# block the worker.
+	# a place because its edges are not: anything the walls layer draws as a
+	# tree inside the wood's own rect has to block the worker. The rect is
+	# `WOOD` plus one row above it, because tall art registers its tile one
+	# row above the base cell (`_stamp` writes from `cell - (0, rows - 1)`),
+	# and both rows are marked solid.
 	var trunks := 0
-	for y in range(lo.y - 2, hi.y + 3):
-		for x in range(lo.x - 2, hi.x + 3):
-			var stand := Vector2i(x, y)
-			if not world.tile_at("walls", stand).begins_with("tree"):
-				continue
-			trunks += 1
-			if world.open(stand):
-				fails.append("a trunk is walkable at %d,%d" % [x, y])
+	var wood_here := Rect2i(world.WOOD.position.x, world.WOOD.position.y - 1,
+			world.WOOD.size.x, world.WOOD.size.y + 1)
+	for stand in Grid.cells(wood_here):
+		if not world.tile_at("walls", stand).begins_with("tree"):
+			continue
+		trunks += 1
+		if world.open(stand):
+			fails.append("a trunk is walkable at %d,%d" % [stand.x, stand.y])
 	if trunks < 4:
 		fails.append("the wood has too few trunks to read as a wood")
 	actor.position = pose_wood
