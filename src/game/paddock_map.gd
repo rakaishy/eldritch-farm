@@ -1,0 +1,340 @@
+class_name PaddockMap
+extends MapArea
+## The farmstead: the fenced paddock, the cottage that fronts it, the beds, the
+## pond the flask walks to, and the untended land beyond the fence. This map's
+## job is the whole farm the player planted: it is the only place that answers
+## the sowing keys, because a field is the only ground with a planter's rules on
+## it. The wood is a separate map (`wood_map.gd`), joined here at the west gate.
+##
+## Everything a map needs to draw is on `GameWorld`: `stamp` writes a tile and
+## marks its footprint solid, `clear_ground` takes ground back where the map
+## floods it, `hash_xy` is the deterministic noise that keeps every run identical,
+## and the lists (`beds`, `forage_cells`, `road_cells`) are the frame's, so a
+## self-check can ask one question of the farm instead of one question of each
+## map. What is decided here is what exists and what it is FOR.
+
+const MAP_ID := "farmstead"
+
+const POND := Rect2i(5, 22, 8, 6) # wilds, outside the fence
+# Walls are three tiles tall (96px) because a house shorter than the actor cell
+# reads as a shed the player could pick up. base row = 16, so the roof rows are
+# 13 (eave) and 12 (ridge) and row 11 stays grass between the roof and the fence.
+const COTTAGE := Rect2i(19, 14, 8, 3) # walls x 19..26, y 14..16
+# There is no room behind the wall band to walk into, so the plank floor goes
+# where the camera can see it: one row of decking against the cottage's south
+# wall, east of the lane, with the hearth built into the wall's near corner.
+# One row because the wall foot is row 16 and the beds start at row 18 - a
+# taller run would sit under a soil cell - and the run stops at the wall's
+# right corner so it never crosses the lane column a worker walks up to.
+const PORCH := Rect2i(GameWorld.GATE_X + 1, COTTAGE.end.y, 4, 1) # x 23..26, y 17
+# The last bed in BED_RECTS is tilled but left unplanted: a field that is already
+# full of crops leaves the sow verb nothing to aim at, and bare furrows read as
+# a plot waiting for its sower rather than a hole in the render.
+const FALLOW_BEDS := 1
+const BED_RECTS: Array[Rect2i] = [
+	# Two bed rows below the cottage; none of them crosses the lane column.
+	Rect2i(17, 18, 4, 3), Rect2i(24, 18, 6, 3), Rect2i(33, 18, 6, 3),
+	Rect2i(17, 23, 4, 3), Rect2i(24, 23, 6, 3), Rect2i(33, 23, 6, 3),
+]
+
+
+func _init() -> void:
+	id = MAP_ID
+	# The whole survey: this build's second map is a rectangle inside it, and
+	# the frame gives the overlap to the map registered last (see map_area.gd),
+	# which is how the wood takes the strip the west fence opens onto. The
+	# farmstead's ground is the frame's own grass, so claiming everything is
+	# not a claim about its art - it is the answer to "where is a cell that
+	# is not the wood". A future map with its own ground would declare its
+	# own rectangle instead, and the frame's coverage check is what makes
+	# forgetting one impossible.
+	bounds = Rect2i(Vector2i.ZERO, Grid.WORLD_TILES)
+	verbs = [
+		MapArea.VERB_SOW, MapArea.VERB_WATER, MapArea.VERB_REAP, MapArea.VERB_UPROOT,
+	]
+	# Between the bed rows, on the ground a worker has already been over. The
+	# frame reads it through `start_map()`; `Actor` has no coordinate of its
+	# own, so a new first map moves where a run begins without a second edit.
+	spawn = Vector2i(24, 26)
+	# The door towards the wood: one cell of the west fence on the row the
+	# cottage door and the patio already share, and the cell the cobbles lead
+	# to inside the trees. Declared, not drawn - the fence opening and the
+	# cobbles are layout this map authors below, and `GameWorld._check_maps`
+	# requires the wood to declare the same door pointing back here: a door
+	# one way only is a corridor, and the player who cannot get back is the
+	# one who asks "where is the door?".
+	join(GameWorld.WEST_GATE, WoodMap.MAP_ID, WoodMap.APPROACH)
+
+
+func author(world: GameWorld) -> void:
+	_author_water(world)
+	_author_beds(world)
+	_author_fences(world)
+	_author_cottage(world)
+	_author_wilds(world)
+
+
+func _author_water(world: GameWorld) -> void:
+	for cell in Grid.cells(POND):
+		# The frame laid grass here; the pond takes it back. Leaving ground
+		# under water is the difference between a ground count that means
+		# "cells a player could stand on" and one that means "cells the frame
+		# was asked about".
+		world.clear_ground(cell)
+		# Two phases picked by hash. One tile means the wave lines of every
+		# pond row sit at the same y and the water reads as a ruled notepad.
+		var phase := "water_deep"
+		if world.hash_xy(cell.x, cell.y) % 2 == 1:
+			phase = "water_deep_2"
+		world.stamp("water", cell, phase, true)
+	# A rectangular pond needs the eight shore names the manifest declares, picked
+	# by neighbour test. When the 47-tile blob set exists this same test becomes
+	# an autotile configuration instead of a lookup. The ring keeps its grass
+	# under it: a bank tile's transparent land half is where the field shows.
+	for cell in Grid.cells(Rect2i(POND.position - Vector2i.ONE, POND.size + Vector2i(2, 2))):
+		if Grid.contains(POND, cell):
+			continue
+		world.stamp("water", cell, _shore_tile(world, cell), false)
+
+
+func _shore_tile(world: GameWorld, cell: Vector2i) -> String:
+	var north := Grid.contains(POND, cell + Vector2i(0, -1))
+	var east := Grid.contains(POND, cell + Vector2i(1, 0))
+	var south := Grid.contains(POND, cell + Vector2i(0, 1))
+	var west := Grid.contains(POND, cell + Vector2i(-1, 0))
+	if not (north or east or south or west):
+		# The ring's own corner: water is only across the diagonal, and a corner
+		# piece carries both sides of it.
+		if Grid.contains(POND, cell + Vector2i(-1, -1)):
+			north = true
+			west = true
+		elif Grid.contains(POND, cell + Vector2i(1, -1)):
+			north = true
+			east = true
+		elif Grid.contains(POND, cell + Vector2i(-1, 1)):
+			south = true
+			west = true
+		else:
+			south = true
+			east = true
+	# The suffix order has to match the tile names, and the names use the
+	# conventional compass pairs (ne, nw, se, sw). Appending in n,e,s,w order
+	# built "es" for a south-east corner, which is not a name the manifest
+	# declares - the warning was the code disagreeing with the art, not missing
+	# art.
+	var suffix := ""
+	if north:
+		suffix += "n"
+	if south:
+		suffix += "s"
+	if east:
+		suffix += "e"
+	if west:
+		suffix += "w"
+	var tile := "shore_water_" + suffix
+	if world.kit.source_id("water", tile) < 0:
+		push_warning("no shore tile for suffix: %s" % suffix)
+		return "water_deep"
+	return tile
+
+
+func _author_beds(world: GameWorld) -> void:
+	var crops := world.layer_config("crops")
+	var sets: Array = crops["sets"]
+	var bed_index := 0
+	for bed_rect in BED_RECTS:
+		for cell in Grid.cells(bed_rect):
+			# tilled rows are walkable to look at but not to walk on: the farm
+			# rule is enforced by the grid, not by a sign.
+			# Two furrow phases picked by hash: one tile across a 6x3 bed lines
+			# every furrow up into one unbroken stripe, which is what made the
+			# beds read as rectangles of striped carpet rather than dug ground.
+			var soil := "soil_tilled"
+			if world.hash_xy(cell.x, cell.y) % 2 == 1:
+				soil = "soil_tilled_2"
+			world.stamp("ground", cell, soil, true)
+		if bed_index >= BED_RECTS.size() - FALLOW_BEDS:
+			# fallow: the soil is authored, the crop is the player's to choose.
+			# The cells are kept as data so a self-check can always find an
+			# empty plot to demonstrate the sowing rules on without depending
+			# on where the player happens to be standing.
+			for fcell in Grid.cells(bed_rect):
+				world.fallow_cells.append(fcell)
+			bed_index += 1
+			continue
+		world.beds.append({ "rect": bed_rect, "crop": String(sets[bed_index % sets.size()]) })
+		bed_index += 1
+
+
+func _author_fences(world: GameWorld) -> void:
+	var left := GameWorld.FARMSTEAD.position.x
+	var right := GameWorld.FARMSTEAD.end.x - 1
+	var top := GameWorld.FARMSTEAD.position.y
+	var bottom := GameWorld.FARMSTEAD.end.y - 1
+	# A paddock is only fenced if the rails run continuously, so every tile of
+	# the outline carries rails - including the posts, whose art repeats them
+	# behind the upright. The gate is one cell on the lane's own side, with a
+	# heavy jamb either side: a three-cell hole reads as a fence that fell down,
+	# and an opening on a side with no path reads as a gate left open for no
+	# reason.
+	var rows: Array[int] = [top, bottom]
+	for x in range(left, right + 1):
+		for row in rows:
+			if row == bottom and x == GameWorld.GATE_X:
+				continue # the lane's door
+			var tile := "fence_segment"
+			if x == left or x == right:
+				tile = "fence_post" # turns take the heavy upright
+			elif row == bottom and absi(x - GameWorld.GATE_X) == 1:
+				tile = "fence_post" # gate jambs too
+			world.stamp("walls", Vector2i(x, row), tile, true)
+	var sides: Array[int] = [left, right]
+	for y in range(top + 1, bottom):
+		# Two rails with only corner posts read as a wire strung across the
+		# paddock, so the column gets its heavy upright every fifth row, which
+		# is how a real fence line spaces its posts.
+		var is_post := (y - top) % 5 == 0
+		for x in sides:
+			if x == left and y == GameWorld.WEST_GATE.y:
+				continue # the wood's door: the road runs through this opening
+			var side_tile := "fence_segment_v"
+			if is_post or absi(y - GameWorld.WEST_GATE.y) == 1:
+				# The gate gets a heavy jamb above and below the opening, for
+				# the same reason the south gate does: an opening whose ends are
+				# ordinary rails reads as a fence with a plank missing rather
+				# than a door somebody built.
+				side_tile = "fence_post_v"
+			# The paddock's left and right sides run away from the camera, so
+			# their rails have to run top-to-bottom. Reusing the horizontal tile
+			# there is what made those two sides read as a fence that had
+			# fallen sideways.
+			world.stamp("walls", Vector2i(x, y), side_tile, true)
+	# The hedge row that used to run across (2,4)..(14,4) is the wood's floor
+	# now: see `wood_map.gd`, which puts hedges where they enclose something.
+	# A hedge with nothing behind it is a bush, and that is why the only hedges
+	# left in this build are the wood's back row and the stand around the
+	# monolith, which this map authors below.
+
+
+func _author_cottage(world: GameWorld) -> void:
+	var left := COTTAGE.position.x
+	var right := COTTAGE.end.x - 1
+	var base := COTTAGE.end.y - 1
+	var gate_x := GameWorld.GATE_X
+	# Every row is derived from the building's own height, so making the house
+	# taller is one constant change, not a set of magic row numbers. Three wall
+	# rows under two roof rows is the ratio that reads as a house at this scale:
+	# with two wall rows the eaves sit below the actor's shoulders and the whole
+	# thing read as a roof sitting on a plinth.
+	var wall_rows: Array[int] = []
+	for row in range(base - COTTAGE.size.y + 1, base + 1):
+		wall_rows.append(row)
+	var eave := base - COTTAGE.size.y
+	var ridge := eave - 1
+	for row in wall_rows:
+		for x in range(left, right + 1):
+			var tile := "wall_straight"
+			if x == left:
+				tile = "wall_corner_left"
+			elif x == right:
+				tile = "wall_corner_right"
+			if x == gate_x and row == base:
+				tile = "door_32x64" # 64px tall art on one cell; stamp lifts it
+			# A closed building blocks its whole footprint. An actor that reaches
+			# a cell under the roof otherwise reads as standing on top of it.
+			world.stamp("build_kit", Vector2i(x, row), tile, true)
+	# The glazing row is the middle wall row, derived from the same list the
+	# wall rows come from. The top row is under the eave shadow, the bottom
+	# row is where the door and its threshold are, and a corner cell carries
+	# the turn in the wall: glazing there reads as a hole at the end of the
+	# house. One window either side of the door column.
+	var glazing_row: int = wall_rows[1]
+	for offset in [-2, 2]:
+		var pane := Vector2i(gate_x + offset, glazing_row)
+		# A window replaces the wall cell it sits on, exactly as the door does,
+		# so the part carries the wall's own planks around its frame and glazing
+		# cannot put a hole in the facade.
+		world.stamp("build_kit", pane, "window_32x32", true)
+		# The glass is the light source: the anchor sits at the centre of the
+		# panes, half a tile above the cell's base line - the same rule as the
+		# lantern glass and the hearth firebox, never the middle of the prop.
+		world.light_anchors.append(Grid.feet_px(pane) + Vector2(0, -16))
+	for x in range(left - 1, right + 2):
+		# Both roof rows fill their whole cell: the pass that "floated" had a
+		# ridge tile with ten transparent rows on top and an eave that was only
+		# a triangle.
+		if x == left or x == right:
+			# Gable ends close the roof above the wall corners, and they are
+			# 64px tall so one part carries both roof rows with its base kept
+			# on the eave line by `GameWorld.stamp`.
+			var gable := "roof_gable_left_32x64"
+			if x == right:
+				gable = "roof_gable_right_32x64"
+			world.stamp("build_kit", Vector2i(x, eave), gable, true)
+			continue
+		world.stamp("build_kit", Vector2i(x, eave), "roof_eave", true)
+		world.stamp("build_kit", Vector2i(x, ridge), "roof_ridge", true)
+	# The chimney is stamped on the ridge row, so its 64px art starts a row
+	# higher: it pierces the roof instead of sitting flush with it, which is
+	# what a stack on the near slope of a roof looks like from this angle.
+	world.stamp("build_kit", Vector2i(left + 1, ridge), "chimney_32x64", true)
+	# The deck is stamped on the **ground** layer, never the build kit: the ground
+	# layer is what the feet stand on, so the hearth and any worker standing on
+	# the boards draw above them instead of fighting the Y-sorted kit for order.
+	# It is a run of 32px tiles rather than one wide tile: a TileMapLayer draws
+	# its neighbours over the tile, so a 64px-wide floor painted one cell and
+	# vanished under the next (measured: the cell read `floor_64x32`, the capture
+	# showed grass). Walkable (is_solid = false), because a porch you cannot
+	# stand on is a painting of a porch.
+	for deck_x in range(PORCH.position.x, PORCH.end.x):
+		world.stamp("ground", Vector2i(deck_x, PORCH.position.y), "floor_32x32", false)
+	# The hearth is the fire the light used to come nowhere near: the door cell
+	# had a bare anchor because "the hearth reads as being inside" was the best
+	# story available. Now there is a fire, and it is built against the wall's
+	# near corner - its 32px top edge meets the wall's bottom edge, which is
+	# what an outdoor hearth leaning on a house looks like from this angle. The
+	# light goes in the firebox, not at the middle of the object: the flame core
+	# is rows 9..15 of the 32px art, which is 20px above the ground line of the
+	# cell.
+	var hearth_cell := Vector2i(PORCH.end.x - 1, PORCH.position.y)
+	world.stamp("build_kit", hearth_cell, "hearth_32x32", true)
+	world.light_anchors.append(Grid.feet_px(hearth_cell) + Vector2(0, -20))
+	# A barrel is a thing the farm keeps, so it leans against the building: the
+	# cell just east of the wall's right corner, on the wall's own base row.
+	# Out in the open the same prop reads as a brown rock. Solid, because a prop
+	# you walk through is a decal.
+	world.stamp("build_kit", Vector2i(right + 1, base), "barrel_32x32", true)
+	var gate_posts: Array[int] = [gate_x - 2, gate_x + 2]
+	for post in gate_posts:
+		var cell := Vector2i(post, GameWorld.FARMSTEAD.end.y - 1)
+		world.stamp("build_kit", cell, "lantern_post_32x64", true)
+		# the glass of a 64px post sits 44px above its base, and the light has to
+		# come from the glass, not the middle of the prop
+		world.light_anchors.append(Grid.feet_px(cell) + Vector2(0, -44))
+	# A bed gets a sign, not a light, and the sign stands one cell east of the
+	# bed's FAR corner (row `position.y` is the row away from the camera;
+	# larger rows are nearer the viewer) rather than in front of it: a prop is
+	# solid, and the cell above the bed is the row the road, the patio and the
+	# door all share, so signage there is the obstruction the player reports
+	# as "there is no way into the other area".
+	world.stamp("build_kit", Vector2i(BED_RECTS[0].end.x, BED_RECTS[0].position.y),
+		"sign_post", true)
+
+
+func _author_wilds(world: GameWorld) -> void:
+	# The untended land. Nothing here is a crop and nothing here is planted on a
+	# plan: a monolith and a few boulders say the ground outside the fence was
+	# never the player's to work, which is the difference between this map's
+	# field and the wood's understory - both unworked, only one of them growing
+	# something a player can take.
+	var monolith := Vector2i(Grid.WORLD_TILES.x - 4, 8)
+	world.stamp("walls", monolith, "monolith_32x64", true)
+	var offsets: Array[Vector2i] = [Vector2i(-3, 3), Vector2i(2, 6), Vector2i(-6, 11)]
+	for offset in offsets:
+		var cell := monolith + offset
+		if Grid.in_world(cell):
+			world.stamp("walls", cell, "stone_small", true)
+	for x in range(28, 44, 2):
+		for y in range(2, 6):
+			if world.hash_xy(x, y) % 5 == 0:
+				world.stamp("walls", Vector2i(x, y), "hedge", true)

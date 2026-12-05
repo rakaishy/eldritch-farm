@@ -104,6 +104,13 @@ func build(asset_kit: AssetKit, world_ref: GameWorld, actor_ref: Actor,
 	for code_value in VERB_CHARS:
 		_char_code[String(VERB_CHARS[code_value])] = int(code_value)
 	_keys = [KEY_SOW, KEY_WATER, KEY_REAP, KEY_UPROOT, KEY_GATHER]
+	assert(VERB_NAMES.size() == 5 and _keys.size() >= 5,
+		"verb names and verb keys are out of step")
+	for index in VERB_NAMES.size():
+		# The map's job name and this build's key are joined here and nowhere
+		# else, so a refusal can name the job the player asked for and the panel
+		# can name the key this build would actually accept (see `_key_char`).
+		_key_of_verb[VERB_NAMES[index]] = _keys[index]
 	# The seed keys come from the manifest's `hand_keys` string, one character per
 	# species in the same order the crops layer lists them, so a species added to
 	# the manifest adds a key here and a row in the inventory panel at the same
@@ -192,6 +199,17 @@ func _read_keys() -> void:
 func _press(key: int) -> void:
 	if _seed_key.has(key):
 		pick_seed(int(_seed_key[key]))
+		return
+	var verb := _verb_name(key)
+	if not verb.is_empty() and not _verb_open(verb):
+		# The ground the player is standing on has no rule for that job, so
+		# nothing is spent: not the flask, not a seed, not the plant. The message
+		# names the place and what that place does work, because a player who
+		# pressed `J` among the trees needs to know where the beds are. That is
+		# deliberately not the sky's wording (`_wants_sky`) or the store's
+		# ("out of seeds"): three different refusals the player can act on.
+		_refuse("%s does not %s here: this ground works %s" % [
+			map_id(), verb, _verb_words()])
 		return
 	match key:
 		KEY_SOW:
@@ -285,6 +303,20 @@ const VERB_CHARS := {
 	KEY_J: "J", KEY_K: "K", KEY_L: "L", KEY_SEMICOLON: ";", KEY_G: "G",
 }
 
+# A job is named by the map that can do it, and keyed by this node. The two facts
+# stay separate on purpose: `MapArea.VERB_*` says what a kind of ground is FOR
+# (`sow`, `gather`, ...), and this table is the only place that decides which key
+# answers to that name. A map that carried key codes would be a second source of
+# truth about the controls, and the panel already reads one. The order matches
+# `_keys`'s verb section, and `_init` asserts it, so the name a refusal prints
+# is the name of the key the player just pressed.
+const VERB_NAMES: Array[String] = [
+	MapArea.VERB_SOW, MapArea.VERB_WATER, MapArea.VERB_REAP, MapArea.VERB_UPROOT,
+	MapArea.VERB_GATHER,
+]
+
+var _key_of_verb := {} # verb name -> the key this build answers it with
+
 var _hint_state := H_NONE
 var _hint_code := KEY_NONE
 var _hint_kind := -1
@@ -297,30 +329,32 @@ func _update_hint() -> void:
 	if _aim_index >= 0:
 		# Aimed at a plant: the verb is picked the way the player would.
 		kind = field.kind_of(_aim_index)
-		if field.ripe(_aim_index) and field.is_wild_kind(kind):
+		if field.ripe(_aim_index) and field.is_wild_kind(kind) and _verb_open(MapArea.VERB_GATHER):
 			# A wild plant was never sowed and nobody is going to reap it: the
 			# thing it is FOR is the seed it carries, so that is the key offered
 			# when it has set seed. A wild plant short of ripe still takes the
 			# ordinary verbs below, because water and clearing work on it.
 			code = KEY_GATHER
 			state = H_SEED if field.awake(_aim_index) else H_WAIT
-		elif field.ripe(_aim_index):
+		elif field.ripe(_aim_index) and _verb_open(MapArea.VERB_REAP):
 			code = KEY_REAP
 			state = H_REAP if field.awake(_aim_index) else H_WAIT
-		elif not field.awake(_aim_index):
+		elif not field.awake(_aim_index) and _verb_open(MapArea.VERB_WATER):
 			code = KEY_WATER
 			state = H_WAIT
-		elif field.needs_water(_aim_index):
+		elif field.needs_water(_aim_index) and _verb_open(MapArea.VERB_WATER):
 			code = KEY_WATER
 			state = H_WATER if flask > 0 else H_DRY
-		else:
+		elif _verb_open(MapArea.VERB_UPROOT):
 			code = KEY_UPROOT
 			state = H_CLEAR
-	elif _aim != NO_CELL and hand_count > 0 and hand_kind >= 0:
+		# A map that names none of these jobs leaves the panel hidden, which is
+		# the same decision as its refusal of the keys - see `_verb_open`.
+	elif _aim != NO_CELL and hand_count > 0 and hand_kind >= 0 and _verb_open(MapArea.VERB_SOW):
 		code = KEY_SOW
 		state = H_SOW if field.can_sow(hand_kind) else H_WAIT
 		kind = hand_kind
-	elif _aim != NO_CELL:
+	elif _aim != NO_CELL and _verb_open(MapArea.VERB_SOW):
 		# Aimed at open soil with nothing usable in the pouch: the key that
 		# does something is a number, not J. Keep the kind the key names, so
 		# the panel's ring, its text and the seed it would pick agree.
@@ -393,6 +427,70 @@ func _kind_with_stock() -> int:
 		if field.stock_of(index) > 0:
 			return index
 	return -1
+
+
+func _map() -> MapArea:
+	# The map the player is standing on, asked when it is asked. There is no
+	# cached "current map": the walk sets nothing, so the answer changes the
+	# frame the feet cross the gate, and a run that is told where to stand
+	# (`--place`) or moved by the self-test stays honest without a bookkeeping
+	# step that could be forgotten. One dictionary read, no allocation.
+	return world.map_at(Grid.stand_cell(actor.position))
+
+
+func map_id() -> String:
+	# Where the player is, for the readout. Named by the map, never by a
+	# coordinate the HUD would have to know about.
+	var map := _map()
+	return map.id if map != null else "?"
+
+
+func verb_legend() -> String:
+	# The readout's key legend, built from the two tables that decide the
+	# controls and the rules: the map's job list and this node's key table. It
+	# is short of a key the ground does not answer, so the line cannot name a
+	# key this build would refuse - which is the same agreement the hint panel
+	# has with the map, stated in the dev readout instead.
+	var map := _map()
+	if map == null:
+		return ""
+	var parts: Array[String] = []
+	for verb in map.verbs:
+		var code := int(_key_of_verb.get(String(verb), KEY_NONE))
+		if code == KEY_NONE:
+			continue
+		parts.append("%s %s" % [_key_char(code), String(verb)])
+	return " ".join(parts)
+
+
+func _verb_words() -> String:
+	# What this ground IS for, in the map's own order, for the refusal above.
+	var words: Array[String] = []
+	var map := _map()
+	if map == null:
+		return "nothing"
+	for verb in map.verbs:
+		words.append(String(verb))
+	return ", ".join(words)
+
+
+func _verb_name(code: int) -> String:
+	for verb in VERB_NAMES:
+		if int(_key_of_verb[verb]) == code:
+			return verb
+	return "" # a seed key: not a job, always accepted
+
+
+func _verb_open(verb: String) -> bool:
+	# The one reader of a map's `verbs`. The panel asks it before it draws an
+	# answer and a key press asks it before it spends a key, so the ground that
+	# is silent about a job is also the ground that refuses its key - a prompt
+	# for a key this place would not answer is the defect that claim prevents.
+	# Asked where the player stands, not where the cursor points: you work the
+	# ground your feet are on, which is what makes the gate a threshold the
+	# player can feel rather than a rule about a plant they can barely see.
+	var map := _map()
+	return map != null and map.accepts(verb)
 
 
 func _key_char(code: int) -> String:
@@ -1104,6 +1202,116 @@ func self_test() -> PackedStringArray:
 			fails.append("a gathered plant does not ask for water again")
 		elif field.ripe(gathered):
 			fails.append("a gathered plant went on holding its seed")
+	# ---------- the maps ----------
+	# What the split itself promises, in the same style as every other claim
+	# here: each area names the jobs its own ground is written for, the door
+	# is the cell where the answer changes, and a job the ground is silent
+	# about is refused AS that ground - before a seed, a charge or a plant
+	# is touched - and the panel never offers it. A map whose list went
+	# empty, or whose gate stopped being a border, fails here rather than
+	# as a player who cannot work.
+	var wood_map := world.map_by_id(WoodMap.MAP_ID)
+	var farm_map := world.map_by_id(PaddockMap.MAP_ID)
+	if wood_map == null or farm_map == null:
+		fails.append("a map is not registered, so no ground has a job list")
+	else:
+		# The two lists differ in exactly the two jobs that are what each
+		# place is FOR: `gather` is the wood's reason to exist, `sow` is
+		# the field's. If either grew the other's verb the split would be
+		# decoration, and a future map that names a job nothing can do is
+		# caught at build time (`GameWorld._check_maps`).
+		if not wood_map.accepts(MapArea.VERB_GATHER) \
+				or wood_map.accepts(MapArea.VERB_SOW):
+			fails.append("the wood is not the only ground that gathers")
+		elif not farm_map.accepts(MapArea.VERB_SOW) \
+				or farm_map.accepts(MapArea.VERB_GATHER):
+			fails.append("the farmstead is not the only ground that sows")
+		# The door is a border, not a decoration: the pair of cells the
+		# portal names is exactly where one ground stops answering, and the
+		# player standing on either one is asked a different question.
+		elif world.map_at(west_door) != farm_map \
+				or world.map_at(WoodMap.APPROACH) != wood_map:
+			fails.append("the wood's door is not where the answers change")
+		else:
+			# Two poses, one per area, at the key the OTHER ground works with:
+			# the field's sowing key among the trees, the wood's gathering
+			# key in the beds. The refusal has to cost nothing and say which
+			# ground refuses. The panel is asked at the same pose because a
+			# prompt offering a job the ground would refuse is the pair of
+			# lies the user's complaint is about - the key looks live and
+			# the ground does not do that job.
+			var silent_poses: Array[Vector2i] = [WoodMap.APPROACH]
+			if not world.fallow_cells.is_empty():
+				silent_poses.append(world.fallow_cells[0])
+			var pose_before := actor.position
+			var facing_before := actor.facing_name
+			for stood_value in silent_poses:
+				var stood: Vector2i = stood_value
+				var here := world.map_at(stood)
+				# The job this ground has no rule for: `gather` in the beds,
+				# `sow` among the trees. Each is a key the other place works
+				# with every day, so neither refusal can be an accident of
+				# what happens to be under the cursor.
+				var absent_job := MapArea.VERB_GATHER
+				if here == wood_map:
+					absent_job = MapArea.VERB_SOW
+				# Stood on that ground, looking the way it was authored to be
+				# worked from: `feet_px` + `Grid.stand_cell` agree, so the
+				# map the refusal names is the one the player can see.
+				actor.position = Grid.feet_px(stood)
+				actor.facing_name = "up"
+				var hand_silent := hand_count
+				var flask_silent := flask
+				var store_silent := field.store_total()
+				var plants_silent := field.plant_count()
+				_press(int(_key_of_verb[absent_job]))
+				if hand_count != hand_silent or flask != flask_silent \
+						or field.store_total() != store_silent \
+						or field.plant_count() != plants_silent:
+					fails.append("%s spent something on a key it refuses" % here.id)
+				elif status_ok or not status.contains(
+						"%s does not %s here" % [here.id, absent_job]):
+					fails.append("%s's refusal did not name the ground or the job [%s]"
+						% [here.id, status])
+				# The panel at the same pose: a prompt may only promise a job
+				# this ground does, so a key that looks live cannot be one
+				# the ground is silent about. A seed key is not a job, so it
+				# is not asked of the map - `fill the pouch` is a refill, not
+				# a job the ground answers to.
+				_update_aim()
+				_update_hint()
+				var hinted_verb := _verb_name(_key_code(hint_key))
+				if not hinted_verb.is_empty() and not here.accepts(hinted_verb):
+					fails.append("the panel offered %s a job its ground is silent about"
+						% here.id)
+				# The readout is the same answer in words, so it is asked at
+				# the same pose: it has to name the ground under the feet
+				# and list exactly that ground's jobs, each with the key this
+				# build would accept. The legend is parsed back out of the
+				# string `verb_legend` prints rather than rebuilt by the
+				# test, because a test that re-derived the list would pass
+				# for a legend that disagrees with the map it names.
+				if map_id() != here.id:
+					fails.append("the readout names %s for ground that is %s"
+							% [map_id(), here.id])
+				else:
+					var shown := verb_legend().split(" ")
+					if shown.size() != here.verbs.size() * 2:
+						fails.append("%s's legend is not that ground's job list"
+								% here.id)
+					else:
+						for step in here.verbs.size():
+							var glyph := String(shown[step * 2])
+							var word := String(shown[step * 2 + 1])
+							if here.verbs[step] != word \
+									or not here.accepts(word) \
+									or _key_code(glyph) != int(
+											_key_of_verb.get(word, KEY_NONE)):
+								fails.append("%s's legend offers %s %s, which that ground does not do"
+										% [here.id, glyph, word])
+								break
+			actor.position = pose_before
+			actor.facing_name = facing_before
 	# A trunk is not something you walk through, and the wood's floor is only
 	# a place because its edges are not: anything the walls layer draws as a
 	# tree inside the wood's own rect has to block the worker. The rect is

@@ -159,13 +159,18 @@ func _process(_delta: float) -> void:
 	# are how the BENCH line proves sowing really spends something (the store is
 	# below what the manifest declared, and never above the pouch cap) instead of
 	# the counters being decoration next to a rule that quietly still passes.
-	print("BENCH frames=%d loop_ms=%.2f plants=%d lights_lit=%d pool=%d layer_cells=%d pouch=%d store=%d basket=%d flask=%d dry=%d asleep=%d" % [
+	# `maps`/`start` are the same kind of expectation for the split: the number
+	# of areas the frame registered and the one a run starts in. A map that
+	# stopped being authored would drop this line before it dropped a plant.
+	print("BENCH frames=%d loop_ms=%.2f plants=%d lights_lit=%d pool=%d layer_cells=%d maps=%d start=%s pouch=%d store=%d basket=%d flask=%d dry=%d asleep=%d" % [
 		_bench_frames,
 		float(elapsed) / maxf(1.0, float(_bench_frames - 1)),
 		field.plant_count(),
 		cycle.lit_count,
 		cycle.pool_size(),
 		world.layer("ground").get_used_cells().size(), # no *_count() in 4.7
+		world.maps.size(),
+		world.start_map().id,
 		work.hand_count,
 		field.store_total(),
 		field.basket_count(),
@@ -189,10 +194,15 @@ func _fill_pouch() -> void:
 	# player has never reached, and the panels would show two numbers nobody
 	# plays with. The pouch is filled through the same `pick_seed()` a number
 	# key goes through - a second path that spent seeds would be a second rule.
-	# Which kind is asked of the rules (`can_sow` plus the store), because a
-	# hardcoded species here would be a rule of its own. The pose is left
-	# alone on purpose: `--place` and the camera belong to the run, and
-	# sowing is the gate's job, not the start state's.
+	# Which kind is asked of the rules twice over: the ground the player starts
+	# on must sow at all (`accepts(VERB_SOW)` - a run that began in a place
+	# that does not sow would otherwise start holding a seed it has no key
+	# for), and `can_sow` plus the store is the sky's rule. A hardcoded
+	# species here would be a rule of its own. The pose is left alone on
+	# purpose: `--place` and the camera belong to the run, and sowing is
+	# the gate's job, not the start state's.
+	if not world.start_map().accepts(MapArea.VERB_SOW):
+		return
 	var kind := -1
 	for index in field.species_count():
 		if field.can_sow(index) and field.stock_of(index) > 0:

@@ -2,8 +2,10 @@ class_name HUD
 extends Label
 ## Dev readout, not game UI: the numbers the performance rules claim to hold, so
 ## a regression in the light pool or the plant count is visible while developing,
-## and the two numbers that explain the farm's rules (which seeds are legal under
-## this sky, how many plants are waiting on water or on dark).
+## the two numbers that explain the farm's rules (which seeds are legal under
+## this sky, how many plants are waiting on water or on dark), and - because the
+## world is now split into areas with their own rules - which ground the feet
+## are on and which keys that ground answers.
 ##
 ## The text sits on `ui/hud_panel_480x96.png`, an opaque plate declared by the
 ## manifest, and the node lives in a `CanvasLayer` (wired in `main.gd`). Both are
@@ -103,6 +105,16 @@ func _process(delta: float) -> void:
 		cell.x,
 		cell.y,
 	]
+	# The ground the feet are on, and the keys that ground answers. This is the
+	# line that makes the map split visible: a run among the trees reads
+	# `wood  G gather K water L reap ; uproot`, so a key that does nothing there
+	# is not a mystery, and the legend comes from the same two tables the hint
+	# panel already reads - the map's job list and this node's key table - so it
+	# cannot name a key this build would refuse. Asked where the player stands
+	# (`FarmWork.map_id`), never from a constant, so the line changes at the
+	# gate the player can see. The plate's declared 96px height was measured for
+	# four text lines, which is what this line plus the refusal line needs.
+	text += "%s  %s\n" % [_work.map_id(), _work.verb_legend()]
 	# The pouch, not a seed index: sowing costs a seed now, so the number a
 	# player needs is what the pouch holds, what it can hold, which kind is in
 	# it, and how much the store has left to refill it from. Those are four

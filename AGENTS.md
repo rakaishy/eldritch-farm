@@ -199,13 +199,22 @@ after the start-of-run fill (68 authored seeds, three spent into the hand — `s
 is `CropField.store_total()` and only moves through `take_seed`/`give_seed`, so a
 verb that invents or drops a seed shows up here). `pool=8` is the light pool's
 size (seven fixed anchors plus one reserved slot for the lamp the actor carries)
-and `lights_lit=5` is how many of them fall in the benchmark camera at night;
+and `lights_lit=5` is how many of them fall in the benchmark camera at night
+(**the camera follows the player, so a placed run prints its own count**: measured
+from the same build, `--place 10,17` and `--place 15,17` → 6, the default spawn
+`--place 24,26` → 5, `--place 33,25` → 4. The recorded number is the
+spawn's; judge a placed run's count against where that camera sits, never
+against this line);
 `dry`/`asleep` count the plants that are thirsty and that are asleep under that
-sky. `plants`, `pool`, `lights_lit` and `asleep` went up when the wood and its
-two mouth lamps landed, so a change in any of them means the layout, the stand or
-the store rule changed. `BENCH` is printed **before** `self_test()` runs, so these
-values describe the start of a run: the self-test's own gather (which adds one
-seed to `store_total`) never moves them.
+sky. `maps=2 start=farmstead` says the registry has two areas and which one a
+run begins in (the first registered): a third map would print `maps=3`, and a
+reorder that made the wood the start would print `start=wood` and change what
+`_fill_pouch` and the spawn do — that pairing is the reason both numbers are
+printed together. `plants`, `pool`, `lights_lit` and `asleep` went up when the
+wood and its two mouth lamps landed, so a change in any of them means the layout,
+the stand or the store rule changed. `BENCH` is printed **before** `self_test()`
+runs, so these values describe the start of a run: the self-test's own gather
+(which adds one seed to `store_total`) never moves them.
 
 `--import` does not parse a tool script attached from code, so after editing
 one of those run `godot --path . --headless --check-only --script
@@ -300,20 +309,43 @@ bogus cross-file type errors.
 - Placeholder art is generated in a scratch folder and **synced** into `assets/` by
   `tools/sync_assets.sh`; never author generated art inside the project. `KEEP` in
   that script reserves names for hand-edited art.
+- **A map is its own file.** `src/game/map_area.gd` declares what a place is:
+  `id`, `bounds` (its own rectangle of the shared grid), `verbs` (the job *names*
+  this ground answers to), `spawn`, and `portals` — `join(cell, map_id, cell)`
+  entries say "this cell moves you to that map, standing there". Verbs are
+  names, never key codes: `FarmWork` alone maps a name to a key, so a new map
+  cannot invent a new binding. `src/game/paddock_map.gd` (`farmstead`: sow/water/
+  reap/uproot, spawn on the patio) and `src/game/wood_map.gd` (`wood`:
+  gather/water/reap/uproot, spawn at `APPROACH` = one cell west of the gate) are
+  the two areas; each owns its own layout authoring (`_author_layout` and friends)
+  and its own rules, and nothing in them knows the other's name. `GameWorld` is
+  the **shared frame and a registry**: the tile layers, the sky seam constants
+  (`FARMSTEAD`/`WOOD`/`GATE_X`/`YARD_ROW`/`WEST_GATE`), the helpers a map calls
+  through (`stamp`, `mark_solid`, `clear_ground`, `hash_xy`, `layer_config`,
+  `kit`, `names_starting_with`, `is_road`), and `map_at`/`map_by_id`/
+  `start_map`/`_build_maps`/`_check_maps`. **First registered map = where a run
+  starts; the LAST one wins any cell both claim** — that contract belongs to
+  `MapArea`'s docstring, and `_check_maps` asserts it (two maps claiming a cell
+  the other is not reachable from, or a portal onto nothing, fails the gate).
 - `src/game/grid.gd` is the single source of spatial constants: tile 32, actor cell
   96 (3 tiles), base viewport 960x540 (deliberately not tile-aligned), world
   48x34 tiles. Y-sort is enabled on the one `Stage` container only, and the sort
-  key is the sprite baseline (feet), not the node origin.
+  key is the sprite baseline (feet), not the node origin. `Grid.stand_cell(feet)`
+  is the cell the player is *on* (the body centre, one row above the baseline
+  `px_cell` reads); the map gate asks that, not `Actor.cell()`, because a 96px
+  cell spans four rows and the feet decide which one.
 - Tall art lives on the 32px grid: `texture_region_size` is the full PNG size and
   the tile is written from `cell - Vector2i(0, rows - 1)` to keep its base on the
-  ground line (`GameWorld._stamp()` does that arithmetic).
+  ground line (`GameWorld.stamp()` does that arithmetic; a map calls it, and it
+  also writes `solid`/`blockers` for the world, because solidity is shared).
 - Crops are pooled `Sprite2D` plants driven by growth-stage frames, not tilemap
   cells, so they get sub-tile placement for Y-sort and growth.
 - Day/night is palette re-index + `CanvasModulate` + a capped, culled
   `PointLight2D` pool. Never redraw art for a time of day;
   `mood/night_variant_960x540.png` is the offline proof.
-- World layout is deterministic (`GameWorld._hash(x, y)`), so screenshot diffs stay
-  meaningful.
+- World layout is deterministic (`GameWorld.hash_xy(x, y)` — maps read the seam
+  hash through the shared frame so two maps can never disagree about the same
+  cell), so screenshot diffs stay meaningful.
 
 ## Farm rules the gate enforces (keep them)
 
@@ -344,9 +376,11 @@ layer. Nothing in `src/` names a species, a sheet, or a frame count.
   off. `CropField.has_item()` proves a yielded name has art behind it.
 - **Wildness is manifest data**, not a cell list: every species carries
   `wild: true/false`, and the two marked wild are the night pair.
-  `GameWorld._author_wood` lists the cells they grow in (`world.forage_cells`),
+  `WoodMap._author_wood` lists the cells they grow in (`world.forage_cells` —
+  that list belongs to the shared frame, filled by whichever map grows things),
   `main.gd` fills them through `CropField.plant_wild` at an established stage,
-  and `world.grows_wild(cell)` is what the wood's ground reads as. The gate
+  and `world.grows_wild(cell)` — which reads the **ground layer**, not a map's
+  bounds — is what the wood's ground reads as. The gate
   asserts `forage_cells ⊆ grows_wild()` and that a bed cell is not, so neither
   list can drift from the other, and nothing in `src/` names a wood species.
 - **Gathering is not reaping.** `KEY_GATHER` (`G`) takes a seed *from* a
@@ -381,6 +415,41 @@ layer. Nothing in `src/` names a species, a sheet, or a frame count.
   pick the seed in hand. The five verb keys live in one `_keys` table that
   both the press handler and the panel's glyph read from, so a prompt naming
   `J` cannot name a key this build would not accept.
+- **A map owns its verbs.** `MapArea.verbs` is a list of job *names* that ground
+  answers to — the farmstead has `sow/water/reap/uproot`, the wood
+  `gather/water/reap/uproot` — and `FarmWork._verb_open(verb)` is the only reader,
+  checked before the aim ray is walked. The refusal is a third kind of news,
+  worded differently from the sky's (`"%s does not %s here: this ground works %s"`,
+  naming the map id and what it does offer) and from the store's
+  (`out of seeds`), so the player learns which of the three they are answering.
+  A map-level answer is deliberate: a per-cell `verb_allowed` hook reads as
+  "broken for that plant", which is not the fact — beds are the only tilled
+  ground and the wood the only wild ground, so *where the player stands* already
+  decides it. Asserted at two silent poses (`WoodMap.APPROACH`, the fallow plot):
+  the other area's key must spend nothing (hand, flask, store, plants), must name
+  that ground and that job in the status line, and must not be what the panel
+  offers — and the readout's legend is parsed back out of `verb_legend()` and
+  checked against `here.verbs`, not re-derived by the test.
+- The map is asked at `Grid.stand_cell(actor.position)` — the cell the **feet**
+  are on (`px_cell(foot + (0,-1))`), never `Actor.cell()`, because a 96px cell
+  spans four rows. Measured with the wrong question: the self-test stood at
+  `feet_px(6,17)` and its `cell()` reported row 18, outside the wood, so
+  `gather` failed with "no ripe wild plant in reach" while the very same pose
+  worked in the render at `--place 6,17 --facing up` (row 17 is the cobbles
+  outside the wood, the row the wood was authored to be worked from). A test
+  written against `cell()` and a game that reads the feet is one bug that looks
+  like another.
+- A map's `bounds` cover the ground you **stand on to work it**, not only the
+  art it draws: `WoodMap.bounds` is `WOOD` plus one row above and below and
+  the apron up to `WEST_GATE.x`, because the road row is the approach.
+  Claimed grass still offers nothing, because `grows_wild` and `_is_soil` read
+  the **ground layer**, not a map's rectangle — measured at (15,17): it reads
+  `leaf_litter` and refuses `sow`. `GameWorld._check_maps` requires the two
+  areas to name the same door cell from both sides and a portal's target map
+  and cell to exist and be open; `main.gd` starts a run in the **first**
+  registered map and `_fill_pouch` refuses to fill the hand unless that map
+  `accepts(VERB_SOW)`, so a run that begins on ground which does not sow does
+  not begin holding a seed it has no key for.
 - The aim cursor asks in the palette: `harvest_gold` brackets where a verb would
   work under this sky, `rust_red` where the sky refuses. Verified by comparing
   the aimed cell's colour histogram at `--phase 0.1` with `--phase 0.9`: the
@@ -418,7 +487,8 @@ submission only.
   stamped: 28 tiles and all 14 kit parts, including the patio's `floor_32x32`,
   `hearth_32x32`, the facade's two `window_32x32` cells, `barrel_32x32`, and
   the wood's `leaf_litter`/`leaf_litter_2` floor and `tree_dark_32x64`/`tree_bare_32x64`
-  kinds — the litter and tree families are picked by `_names_starting_with`, so
+  kinds — the litter and tree families are picked by
+  `GameWorld.names_starting_with`, so
   a declared name cannot go unread, which is how "declared but unused" is
   made impossible rather than policed.
   growing the kit means drawing the part and stamping it, not adding a
@@ -452,8 +522,35 @@ submission only.
   it gets the same jamb-and-lantern treatment the south gate gets. Measured at
   `--place 10,17 --facing left`: the vertical rail run stops at row 16 and
   resumes at row 18, and the cobbles run through the gap.
+- **The map boundary lands on the gate cell, and the readout says so.** The
+  farmstead owns `WEST_GATE` (16,17) — the opening is the paddock's door — and
+  the wood owns everything west of it, including the one-cell approach at
+  `WoodMap.APPROACH` (15,17). Measured at the same `--at`/`--phase`, five poses
+  along the road and two working poses inside the trees: `--place 15,17` reads
+  `wood` in the readout's legend band, and (16,17), (17,17), (18,17), the fallow
+  plot (33,25) and the bed column (26,21) all read `farmstead` — that band is
+  `AE=0` across all five, `AE=0` across the three wood poses too (the approach
+  and the interior at both `--phase 0.1` and `--phase 0.9`), and **619 px**
+  between any wood pose and any farmstead pose. So the boundary is the x=16
+  column, the readout names it, and the line is that ground's own job list
+  rather than a second list someone could keep in step: crossing the fence is
+  where the verbs change, and the player can see which side they are on
+  without counting tiles. `WoodMap.bounds`
+  is deliberately `WOOD` **plus the apron to `WEST_GATE.x` and one row above
+  and below** (`x 1..15, y 2..19`): the row the road runs on is where you stand
+  to work the trees, and the self-test's gather pose and the capture pose both
+  stood there while the map said "not here" — a bounds that covered only the
+  art would make the wood refuse the only job it has. Claimed grass still
+  offers nothing: `grows_wild` and `_is_soil` read the ground layer, not a map's
+  rectangle, and a probe of that apron says what it is — (15,12) reads `grass_mid`
+  and (15,17) reads the road's own `stone_shadow`. Claimed grass and claimed
+  cobbles are neither soil nor a wild plant, so the ground would refuse there
+  even if the map did not: the map's answer is a second wall in front of a rule
+  that already keeps the apron quiet, not a replacement for it.
 - The road to it reuses the **lane's own `path_stone`**, asked one way through
-  `_is_road(x, y)` and listed exactly once per cell as `world.road_cells`: the
+  `GameWorld.is_road(x, y)` (the frame answers it, because both the road's legs
+  and the wood's floor have to ask the same question) and listed exactly once per
+  cell as `world.road_cells`: the
   lane column at `GATE_X` (rows 17..30) plus the yard row from `ROAD_END`(2)
   up to but **not** including `GATE_X`, because that cell is the crossing both
   legs share and a list anything iterates as a set of cells has to be a set
@@ -509,7 +606,7 @@ submission only.
   bounding rect marks the row it draws over as solid too, so a symmetric
   pair based on the crossing row walls the door it flanks. **A counted post is
   not a lit door**, so each lamp found is then asked for its glass in
-  `world.light_anchors` (44px above the base, the same arithmetic `_author_wood`
+  `world.light_anchors` (44px above the base, the same arithmetic `WoodMap._author_wood`
   writes): a prop whose light was dropped fails as "the wood's mouth lamps draw
   a post but light nothing" rather than leaving the door dark for the player
   with the gate still green. The scan reads the cell the tall art is **written
@@ -524,12 +621,12 @@ submission only.
 - The wood is `WOOD := Rect2i(1, 2, 13, 16)` and its floor is a **ground
   tile** — `leaf_litter`, `leaf_litter_2`, phase picked by `_hash(x, y) %
   litter.size()` — stamped over the whole rect *including the row the road
-  runs on*, with `_is_road` asked first. Litter that stopped a row short of
+  runs on*, with `GameWorld.is_road` asked first. Litter that stopped a row short of
   the cobbles left a band of grass between the path and the trees, and a
   player on the road was standing in the paddock while looking into the wood
   (the pair follows the soil-pair rule: same speckle rhythm, differ only by
   short erased spans, or the ground rules itself into lines).
-- What stands in the wood is decided **before anything is stamped**: `_author_wood`
+- What stands in the wood is decided **before anything is stamped**: `WoodMap._author_wood`
   builds the `tree` list first (edge trunks every other row on both edges,
   back-row trunks at x 3,6,9,12 with one at `x + 1` on `near`, plus a hardcoded
   `grove` of five), then the hedges, then the understory, because a trunk in
@@ -747,6 +844,40 @@ submission only.
   relative to the label so it never stretches and the glyphs never touch the
   frame. If the readout grows a longer line, resize the plate in both places
   (generator `-size` + manifest `px`) rather than letting it clip.
+- The readout prints **three lines always, and a fourth only when a key was
+  refused** (`hud.gd` appends `"\n" + _work.status` when `not _work.status_ok`):
+  the counters line (`fps/phase/sky word/lights/plants (stage)/player x,y`), then
+  `map id + the key legend for that map`, then the pouch/store line, then the
+  refusal. There is no placeholder on the fourth band — an idle run simply has an
+  unused band, which is why the plate's declared height covers four.
+- Band rows are measured, not assumed. In a plate crop (`480x96+12+12`) the
+  glyph ink lands at plate rows **10..22, 32..43, 52..61** — a 20px pitch, 12-row
+  bands — so the refusal line lands at rows ~72..85. The plate's `stone_mid`
+  ring is `478x94+1+1` (1148 px, inner edge row 93), so a fourth line clears the
+  frame by 8 rows and a **fifth** means growing the plate in both places first
+  (generator `-size` + manifest `px`). Measured line widths inside the plate:
+  line 1 spans x 10..457, the legend line `farmstead  J sow K water L reap ;
+  uproot` is 248px of ink (`248x12+10+2` in its band) and the wood's
+  `wood  G gather K water L reap ; uproot` is 241px (`241x10+9+2`), both starting
+  at plate x≈10 with ~215px of headroom — that is the room a new map's id and
+  job words get before the art has to move. A job name with a space in it would
+  read as two entries in that line, so `GameWorld._check_maps` asserts every
+  verb word is one word and the map id too.
+- Proving the split in the readout: crop **the legend band** (`480x14+12+42` in
+  the full capture) and compare. It is `AE=0` across five farmstead poses —
+  the gate cell (16,17), the yard cell (17,17), east of the gate (18,17), the
+  fallow plot (33,25), the bed column (26,21) — and `AE=0` across three wood
+  poses — the approach (15,17), and the interior at `--phase 0.1` and at
+  `--phase 0.9` — while any wood pose is **619 px** from any farmstead pose.
+  So the boundary is the x=16 column, the line is that ground's job list rather
+  than a re-drawing of it, and the wood's day/night pair is itself the proof
+  that `self_modulate` keeps the glyphs out of the night grade the field falls
+  into (a stronger claim than counting parchment px, and it needs no palette
+  knowledge). Line 1 differs between two poses **only in its last field**
+  (`player x,y`): the head of that band (x<380) is `AE=0` and the tail (x≥380)
+  is 13 px. The pouch/store line is `AE=0` across the boundary — crossing a
+  fence costs no seed and spends no flask, so those numbers must not move; if
+  they ever did, that is a leak, not a display change.
 - `tools/run.sh` fixes the window at `--resolution 960x540` unless `--fullscreen`
   is passed, and the window manager decides what that becomes: on this compositor
   a plain `--play` window now comes back **456x494** - smaller than the base, so
@@ -798,7 +929,13 @@ submission only.
   the authored `hint_panel_harvest_gold_216x100.png` (all 628 ring px exact);
   at `--phase 0.9` the same crop is 0 px different from `hint_panel_rust_red…`
   and exactly `#C14E46` (628 px). A capture of the panel *is* a check of the
-  cursor's colour rule.
+  cursor's colour rule. **Compare the ring, not the whole plate**: at the wood's
+  gather pose (`--place 6,17 --facing up --phase 0.9`) a whole-panel crop is
+  261 px off `hint_panel_harvest_gold_216x100.png` and 401 off the rust one —
+  the difference is the prompt text and the key glyph, which the authored art
+  does not carry — while the accent count is 628 `#E9C155` and **0** `#C14E46`.
+  The same pose at `--phase 0.1` is the mirror image: 628 `#C14E46`, 0 gold,
+  which is the wood answering "the light" in the same colour the cursor uses.
 - The key glyph goes in the **well the plate draws** (panel-local x 12..46,
   y 22..60, `night_base` + `ink`), so the key cell's size comes from art rather
   than from measuring a font: the glyph label sits at `HINT_AT + (24, 30)` and the

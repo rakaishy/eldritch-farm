@@ -30,7 +30,14 @@ func configure(world_ref: GameWorld, sheet: Texture2D, frames: int, frame_px: Ve
 	# the cell is drawn centred on the node; lifting it by half a frame puts
 	# the sprite's feet exactly on position, which the Y-sort then reads.
 	offset = Vector2(0, -frame_px.y * 0.5)
-	position = Grid.feet_px(Vector2i(24, 26))
+	# Where a run begins is the first registered map's own spawn cell: the
+	# actor has no coordinate of its own, so moving the start - or choosing a
+	# different map to start in - is a change to that map, not to this file.
+	# `--place` overrides it afterwards for a capture that needs a worker
+	# somewhere specific.
+	var start := world_ref.start_map()
+	assert(start != null, "no map to stand in")
+	position = Grid.feet_px(start.spawn)
 
 
 func cell() -> Vector2i:
