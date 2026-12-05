@@ -881,13 +881,34 @@ func self_test() -> PackedStringArray:
 	# the two posts here are deliberately NOT mirror images of each other).
 	# Counted in the cells around the door rather than by a named row, so the
 	# check follows whichever offset the layout needs.
-	var mouth_lamps := 0
-	for y in range(world.YARD_ROW - 2, world.YARD_ROW + 3):
-		for x in range(west_door.x - 2, west_door.x + 3):
-			if world.tile_at("build_kit", Vector2i(x, y)) == "lantern_post_32x64":
-				mouth_lamps += 1
-	if mouth_lamps < 2:
+	var mouth_cells: Array[Vector2i] = []
+	for scan_y in range(world.YARD_ROW - 2, world.YARD_ROW + 3):
+		for scan_x in range(west_door.x - 2, west_door.x + 3):
+			if world.tile_at("build_kit", Vector2i(scan_x, scan_y)) == "lantern_post_32x64":
+				mouth_cells.append(Vector2i(scan_x, scan_y))
+	# A counted post is not a lit door: the loop above reads the drawn prop, while
+	# `light_anchors` is what the night actually uses, so a post whose light was
+	# dropped has to fail as the door going dark for the player rather than leave
+	# it unlit with the gate green. The scan finds the cell the art is WRITTEN
+	# to, one row above the base `_stamp` was asked for, so the base is read back
+	# using the height the manifest declares for this tile before the glass is
+	# looked for (44px above the base - the same arithmetic the authoring writes).
+	var post_px := kit.art_size("build_kit", "lantern_post_32x64")
+	if mouth_cells.size() < 2:
 		fails.append("the wood's road has no lamp at its mouth")
+	elif post_px.y < Grid.TILE:
+		# A name the manifest does not size reads as one cell tall, which would
+		# blame a light for the layout's mistake, so it fails as itself.
+		fails.append("the wood's mouth lamps name a prop the manifest does not size")
+	else:
+		var post_rows: int = maxi(1, int(ceil(float(post_px.y) / Grid.TILE)))
+		var lit_mouth := 0
+		for drawn in mouth_cells:
+			var lamp_base := drawn + Vector2i(0, post_rows - 1)
+			if world.light_anchors.has(Grid.feet_px(lamp_base) + Vector2(0, -44)):
+				lit_mouth += 1
+		if lit_mouth < 2:
+			fails.append("the wood's mouth lamps draw a post but light nothing")
 	if world.road_cells.size() < 12:
 		fails.append("there is no route worth calling a road")
 	# The route as a walk, not as a rectangle: flood the cobbles from one end
@@ -949,11 +970,13 @@ func self_test() -> PackedStringArray:
 	# edit that pinches the door fails here instead of in a player's report.
 	var walk_pose := actor.position
 	var walk_facing := actor.facing_name
-	# Start on the cobbles just inside the fence, dead centre of the cell: a
-	# position on a cell boundary samples the row next to it and tests a road
-	# the player is not standing on. Start at the cottage end, not near the
-	# gate: the player follows the whole cobbled line, so a prop anywhere on
-	# it has to stop the test, not only one beside the gate.
+	# Start on the patio boards beside the door (`GATE_X + 1`), which is where
+	# the player's first step out of the house lands - `GATE_X` itself is the
+	# lane's cobbles, so the walk from here crosses the deck and then the whole
+	# cobbled line: a prop anywhere on it has to stop the test, not only one
+	# beside the gate. Dead centre of the cell, because a position on a cell
+	# boundary samples the row next to it and tests a road the player is not
+	# standing on.
 	actor.position = Vector2(
 		(world.GATE_X + 1) * Grid.TILE + Grid.TILE * 0.5,
 		world.YARD_ROW * Grid.TILE + Grid.TILE * 0.5)

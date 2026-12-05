@@ -473,13 +473,17 @@ submission only.
   passed while the player could not move: solidity is not a ground tile, and
   no amount of tile-checking sees it. Fixed by moving the sign to
   `Vector2i(BED_RECTS[0].end.x, BED_RECTS[0].position.y)` = (21,18) — one cell
-  east of the bed's own corner, off the walking line — never by making signage
-  walk-through: a prop you walk through is a decal. The gate now asks `world.open()` for
+  east of the bed's FAR corner (`position.y` is the row away from the camera;
+  larger rows are nearer the viewer), off the walking line — never by making
+  signage walk-through: a prop you walk through is a decal. The gate now asks
+  `world.open()` for
   **every** `road_cells` entry and names the first blocker, then walks the
-  route with the actor's own `_walk`: from `GATE_X+1` west until inside
-  `WOOD`, back east onto cobbles, and it asserts the walk actually stood in
-  the gate cell (a walk that slipped around the fence found a different,
-  unlit way). Measured before the fix, the solid-cell probe printed `18,17`.
+  route with the actor's own `_walk`: from `GATE_X+1` — the patio boards
+  beside the door, where the player's first step out of the house lands,
+  while `GATE_X` itself is the lane's cobbles — west until inside `WOOD`,
+  back east onto cobbles, and it asserts the walk actually stood in the
+  gate cell (a walk that slipped around the fence found a different, unlit
+  way). Measured before the fix, the solid-cell probe printed `18,17`.
 - A sign is a **solid prop, so it stands beside the bed, not in front of the
   lane**, and that is proven in a capture: at `--place 24,17 --facing left`,
   cells (10,17), (16,17) and (18,17) are all `AE=0` against
@@ -503,7 +507,16 @@ submission only.
   within two cells of it) rather than on a named row, because the authoring
   deliberately offsets them off the crossing row — a lamp is solid and its
   bounding rect marks the row it draws over as solid too, so a symmetric
-  pair based on the crossing row walls the door it flanks.
+  pair based on the crossing row walls the door it flanks. **A counted post is
+  not a lit door**, so each lamp found is then asked for its glass in
+  `world.light_anchors` (44px above the base, the same arithmetic `_author_wood`
+  writes): a prop whose light was dropped fails as "the wood's mouth lamps draw
+  a post but light nothing" rather than leaving the door dark for the player
+  with the gate still green. The scan reads the cell the tall art is **written
+  to**, which for a 64px post is one row above the base `_stamp` was asked for,
+  so the base has to be read back from the manifest's declared height before
+  the glass is looked for — asking at the drawn cell failed with "…light nothing"
+  on a layout that was correct (that off-by-one row was the first attempt).
 - **A walk probe must start dead centre of a cell.** A position at
   `Grid.feet_px(cell)` sits on the baseline, and `px_cell` of a baseline reads
   the row below: a probe meant to test row 17 reported itself at (21,18) and
