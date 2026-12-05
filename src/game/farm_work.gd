@@ -42,8 +42,12 @@ const KEY_GATHER := KEY_G
 const REACH := 3 # how far down the row a press reaches
 const FLASK_CAP := 3
 # 4.7 has no `Vector2i.NONE`, and world cells are 0-based, so a negative pair
-# is the only value that can never name a real cell: it means "aimed at nothing".
-const NO_CELL := Vector2i(-1, -1)
+# is the only value that can never name a real cell. That sentinel belongs to
+# `Grid`, the file that decides what a cell is; this name is an alias for it so
+# the aim code stays readable and there is no second value to keep in step (the
+# first draft defined it here and `map_area.gd` asked `Grid` for it, which is
+# two definitions of the same thing that could drift apart silently).
+const NO_CELL := Grid.NO_CELL
 
 const MODE_PLANTED := 0 # nearest plant in the ray
 const MODE_EMPTY_SOIL := 1 # nearest tilled, unplanted cell in the ray
@@ -355,9 +359,17 @@ func _update_hint() -> void:
 		state = H_SOW if field.can_sow(hand_kind) else H_WAIT
 		kind = hand_kind
 	elif _aim != NO_CELL and _verb_open(MapArea.VERB_SOW):
-		# Aimed at open soil with nothing usable in the pouch: the key that
-		# does something is a number, not J. Keep the kind the key names, so
-		# the panel's ring, its text and the seed it would pick agree.
+		# Aimed at open soil with nothing usable in the pouch. Two answers live
+		# here: a number key when the store still holds something (a refill -
+		# the number keys are not jobs, so asking them of the map would be a
+		# rule the map has no part in) and `J`/`out of seeds` when it does
+		# not. The second one IS the sowing key, which is why the whole branch
+		# is asked of the ground: a panel that tells a player to hold a seed
+		# here is promising this ground will sow, and the map's refusal says
+		# it will not. In this build the branch is also unreachable in the
+		# wood for a second, independent reason - `_aim` only names a tilled
+		# cell and the wood has none - but that is a fact about the layout,
+		# not a rule, so the gate is what makes the panel's promise hold.
 		var pick := -1
 		if hand_kind >= 0 and field.stock_of(hand_kind) > 0:
 			pick = hand_kind

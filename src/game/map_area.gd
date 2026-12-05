@@ -57,20 +57,15 @@ func join(from: Vector2i, other: String, at: Vector2i) -> void:
 	# Declares one half of a door. The other map declares its own half, and the
 	# frame checks both name cells inside the maps they belong to and that the
 	# two halves point at each other.
+	#
+	# There is deliberately no `portal_to(other)` accessor here. It had no
+	# caller: the two areas in this build are adjacent, so "which map am I in"
+	# is answered by `GameWorld.map_at` at the cell under the feet, and a
+	# helper that searches `portals` for a named map would read as the way
+	# travel works while nothing uses it - and it would only ever find the
+	# first door to that map, which is a half-truth waiting for a second
+	# gate. Ask `portals` directly if a later map needs it.
 	portals[from] = { "to": other, "at": at }
-
-
-func portal_to(other: String) -> Vector2i:
-	# The opening this map has towards another one. NO_CELL means "no door", which
-	# is a real answer a message has to be able to give: two maps with no door
-	# between them are two places, and the player is right to be told so.
-	for from in portals:
-		var portal: Dictionary = portals[from]
-		if String(portal["to"]) == other:
-			return Vector2i(portal["at"])
-	# `Grid.NO_CELL` is the sentinel every part of this game uses for "no cell":
-	# world cells are 0-based, so there is no cell value that could mean it.
-	return Grid.NO_CELL
 
 
 func accepts(verb: String) -> bool:

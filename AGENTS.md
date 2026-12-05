@@ -128,7 +128,10 @@ These all cost a debugging cycle to find. Do not re-guess them.
 - `Vector2i.NONE` **does not exist** ("Cannot find member "NONE" in base
   "Vector2i""), and `Vector2i.ZERO` is a real cell, so a sentinel is needed for
   "aimed at nothing". World cells are 0-based, hence
-  `const NO_CELL := Vector2i(-1, -1)` in `farm_work.gd`.
+  `const NO_CELL := Vector2i(-1, -1)` in `grid.gd` (one definition, because an
+  aim cursor that means "nothing" and a door list that means "no door" are the
+  same absence; `farm_work.gd` keeps `const NO_CELL := Grid.NO_CELL` as an alias
+  so its aim code stays readable).
 - `Packed*Array` has **no `pop_back()`** (plain `Array` does). Delete with
   `arr.remove_at(arr.size() - 1)` — order does not matter for the plant tables,
   so the code swaps the removed slot to the end first.
