@@ -111,6 +111,31 @@ func build(asset_kit: AssetKit, bed_list: Array, clock: DayNight) -> void:
 	_build_drops()
 
 
+# The wood's stand, in one call, from the cells GameWorld author'd. Like the
+# beds this bypasses the sowing rules, but for a different reason: the beds
+# bypass them because that field was sown in some past season, and these were
+# never sown at all. No seed leaves the store, because a wild plant is not
+# something the player spent a seed on - it is where the store's seeds come
+# FROM, which is what `gather` gives back.
+func plant_wild(cells: Array) -> void:
+	var kinds: Array[int] = []
+	for index in species.size():
+		if bool(species[index].get("wild", false)):
+			kinds.append(index)
+	assert(not kinds.is_empty(), "wild cells were authored but no species is wild")
+	for cell in cells:
+		# The cell's index picks both the kind and the stage, so the same wood
+		# is the same stand of plants in every run and a change to the wood's
+		# layout shows up as a change in the render rather than a shuffle. Most
+		# of the stand has set seed: a player who walks up the road with the
+		# gather key in hand should find something to use it on, and one row
+		# in three short of ripe is what says the stand is alive, not parked.
+		var pick: int = Grid.index(cell)
+		var kind: int = kinds[pick % kinds.size()]
+		var stage: int = frames - 1 if pick % 3 != 1 else frames - 2
+		_plant(cell, kind, true, stage)
+
+
 func species_count() -> int:
 	return species.size()
 
@@ -131,6 +156,16 @@ func is_night_kind(index: int) -> bool:
 	if index < 0 or index >= _night_kind.size():
 		return false
 	return _night_kind[index] == 1
+
+
+func is_wild_kind(index: int) -> bool:
+	# The manifest says which species grow themselves in the wood, and this is
+	# the one question FarmWork has to ask to know whether the plant under the
+	# cursor is a crop (sow/water/reap/uproot) or a standing seed-set (gather).
+	# Answered from the manifest so a species' home is not a list of ids in code.
+	if index < 0 or index >= species.size():
+		return false
+	return bool(species[index].get("wild", false))
 
 
 # ---------- the seed store: sowing costs something ----------
@@ -248,6 +283,39 @@ func harvest(index: int) -> Dictionary:
 	return taken
 
 
+func gather(index: int) -> Dictionary:
+	# Take the seed and leave the plant. `harvest` pulls the whole plant and puts
+	# its head in the basket; this is the other half of what a ripe plant is
+	# for, and it is the hook the deferred seed-collecting pass was written
+	# against: the seed goes back into the store through `give_seed`, so the
+	# store's rules are the only place a seed can be invented. The head comes
+	# off, so the plant drops to the stage before ripe and needs water again
+	# before it will set seed a second time.
+	if not ripe(index) or not awake(index):
+		return {}
+	var kind: int = _kind[index]
+	if not give_seed(kind):
+		return {}
+	_dropped_stage(index)
+	return { "name": species_id(kind), "seed": 1 }
+
+
+func _dropped_stage(index: int) -> void:
+	if not _alive(index):
+		return
+	# The same bookkeeping the growth loop and `force_ripe` do: `_by_stage` and
+	# the sprite frame move together with the record, or the HUD's stage counts
+	# and the picture disagree about what is growing.
+	var from: int = _stage[index]
+	_by_stage[from] -= 1
+	var to: int = maxi(0, frames - 2)
+	_stage[index] = to
+	_by_stage[to] += 1
+	_thirst[index] = 1
+	_timers[index] = 0.0
+	_plants[index].frame = to
+
+
 func uproot(index: int) -> bool:
 	if not _alive(index):
 		return false
@@ -300,7 +368,11 @@ func force_ripe(index: int) -> void:
 	_plants[index].frame = frames - 1
 
 
-func _plant(cell: Vector2i, kind: int, pre_watered: bool) -> bool:
+# `cell` is the cell the feet stand on; `start_stage` lets a plant arrive part-
+# grown. The beds arrive at stage 0 (they were sown this session, and a field
+# caught mid-season is what the staggered timers show); the wood's stand arrives
+# established, because nobody sowed those and they have already set seed.
+func _plant(cell: Vector2i, kind: int, pre_watered: bool, start_stage: int = 0) -> bool:
 	if _plants.size() >= MAX_PLANTS:
 		push_warning("plant pool exhausted; density needs a bigger pool")
 		return false
@@ -321,13 +393,17 @@ func _plant(cell: Vector2i, kind: int, pre_watered: bool) -> bool:
 	sprite.modulate = Color(1, 1, 1)
 	sprite.visible = true
 	_plants.append(sprite)
+	var stage: int = clampi(start_stage, 0, frames - 1)
 	_cells.append(Grid.index(cell))
-	_stage.append(0)
+	_stage.append(stage)
 	_kind.append(kind)
+	# The sprite's frame index *is* the growth stage (see this file's header), so
+	# a plant that arrives part-grown has to be drawn part-grown from the start.
+	_plants[_plants.size() - 1].frame = stage
 	# staggered start times: a field that germinates in lockstep looks mechanical
 	_timers.append(0.0 if not pre_watered else randf() * _spans[kind])
 	_thirst.append(0 if pre_watered else 1)
-	_by_stage[0] += 1
+	_by_stage[stage] += 1
 	return true
 
 

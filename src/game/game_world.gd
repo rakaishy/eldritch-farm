@@ -29,6 +29,21 @@ const BED_RECTS: Array[Rect2i] = [
 	Rect2i(17, 23, 4, 3), Rect2i(24, 23, 6, 3), Rect2i(33, 23, 6, 3),
 ]
 const LANE_ROWS := Vector2i(17, 31) # path rows 17..30: door, gate, one row out
+# The wood is the second area the player can reach, and a second area needs a
+# door that can be seen from where they stand: one gate in the west fence, on
+# the same row as the cottage door and the yard, with cobbles that run from
+# the lane, through that opening, and on into the trees. A gate with no road
+# to it is the failure the paddock's own gate was written against, so the
+# road is authored as one straight leg: nothing to misread, and the bend
+# out of the fence line is where the eye finds the opening.
+const YARD_ROW := 17 # the row the door, the patio and the west gate all share
+const WEST_GATE := Vector2i(FARMSTEAD.position.x, YARD_ROW)
+const ROAD_END := 2 # cobbles run from the lane west to this column, inside the wood
+# x 1..13, y 2..17: north-west of the paddock, clear of the pond (its shore
+# ring starts at row 21) and clear of the west fence at column 16. The wood's
+# south row IS the road, so the trees stand one row north of the cobbles and
+# the player gathers from the road without walking through a trunk.
+const WOOD := Rect2i(1, 2, 13, 16)
 
 var kit: AssetKit
 var layers: Dictionary = {}              # manifest layer name -> TileMapLayer
@@ -38,6 +53,16 @@ var beds: Array[Dictionary] = []         # planted rects, consumed by CropField
 # The unplanted bed, as cells: the sowing rules need ground to demonstrate them
 # on, and a self-check should not depend on where the player happens to stand.
 var fallow_cells: Array[Vector2i] = []
+# The wood's wild plants are cells too. `forage_cells` is the list this pass
+# could reach - where the wood has something growing - and the question "is the
+# thing under the cursor wild" is answered from the ground layer, the same way
+# `_is_soil` is, so neither has to be restated in the self-check.
+var forage_cells: Array[Vector2i] = []
+# The walked way, as cells: the lane out of the door and the road to the wood
+# are one drawing, and "is there a route to that opening" is a question about
+# cells, not about a rectangle - which is why it is a list and not a rule the
+# self-check has to restate.
+var road_cells: Array[Vector2i] = []
 
 
 func build(asset_kit: AssetKit) -> void:
@@ -49,6 +74,7 @@ func build(asset_kit: AssetKit) -> void:
 	_author_beds()
 	_author_fences()
 	_author_cottage()
+	_author_wood()
 	_author_wilds()
 
 
@@ -72,6 +98,16 @@ func tile_at(layer_name: String, cell: Vector2i) -> String:
 	if source < 0:
 		return ""
 	return kit.tile_name(layer_name, source)
+
+
+func grows_wild(cell: Vector2i) -> bool:
+	# The same shape of answer as `tile_at` gives for soil and water: the cell
+	# grows wild plants because the ground layer under it is leaf litter, which
+	# is the only place the wood's floor is drawn. `forage_cells` says where this
+	# pass could reach; this says what the render shows, and the self-check asks
+	# both, so a wood that stopped being drawn would fail rather than quietly
+	# offer a gather verb over grass.
+	return tile_at("ground", cell).begins_with("leaf_litter")
 
 
 func _build_layers() -> void:
@@ -103,7 +139,32 @@ func _author_ground() -> void:
 				continue
 			_stamp(ground, cell, "ground", grass[_hash(x, y) % grass.size()], false)
 	for y in range(LANE_ROWS.x, LANE_ROWS.y):
-		_stamp(ground, Vector2i(GATE_X, y), "ground", "path_stone", false)
+		var lane_cell := Vector2i(GATE_X, y)
+		_stamp(ground, lane_cell, "ground", "path_stone", false)
+		road_cells.append(lane_cell)
+	# The road to the wood reuses the lane's own cobbles, deliberately: two
+	# different ground tiles would read as two different kinds of route, and a
+	# player following the cobbles out of the door would have to work out at
+	# every junction whether the road continues. It runs along the same row as
+	# the door and the patio, west through the opening in the west fence and
+	# on into the trees, so one drawing answers "the way out" and "the way to
+	# the trees". The whole route is `_is_road`, which lays the wood's floor
+	# around it and `road_cells` lists it for the self-check.
+	for x in range(ROAD_END, GATE_X + 1):
+		var road_cell := Vector2i(x, YARD_ROW)
+		_stamp(ground, road_cell, "ground", "path_stone", false)
+		road_cells.append(road_cell)
+
+
+# One route, asked one way. The lane out of the door, the opening in the west
+# fence and the road into the wood are the same `path_stone` drawing, so
+# anything that needs to know "is this the walked way" - laying the wood's
+# floor, asserting the road is continuous in a capture - asks this instead
+# of copying the row and column numbers a second time.
+func _is_road(x: int, y: int) -> bool:
+	if y == YARD_ROW:
+		return x >= ROAD_END and x <= GATE_X
+	return x == GATE_X and y >= LANE_ROWS.x and y < LANE_ROWS.y
 
 
 func _author_water() -> void:
@@ -222,16 +283,24 @@ func _author_fences() -> void:
 		# is how a real fence line spaces its posts.
 		var is_post := (y - top) % 5 == 0
 		for x in sides:
+			if x == left and y == WEST_GATE.y:
+				continue # the wood's door: the road runs through this opening
 			var side_tile := "fence_segment_v"
-			if is_post:
+			if is_post or absi(y - WEST_GATE.y) == 1:
+				# The gate gets a heavy jamb above and below the opening, for
+				# the same reason the south gate does: an opening whose ends are
+				# ordinary rails reads as a fence with a plank missing rather
+				# than a door somebody built.
 				side_tile = "fence_post_v"
 			# The paddock's left and right sides run away from the camera, so
 			# their rails have to run top-to-bottom. Reusing the horizontal tile
 			# there is what made those two sides read as a fence that had fallen
 			# sideways.
 			_stamp(walls, Vector2i(x, y), "walls", side_tile, true)
-	for x in range(2, 14, 3):
-		_stamp(walls, Vector2i(x, 4), "walls", "hedge", true)
+	# The hedge row that used to run across (2,4)..(14,4) is the wood's floor now:
+	# see `_author_wood`, which puts hedges where they enclose something. A hedge
+	# with nothing behind it is a bush, and that is why the only hedges left in
+	# this build are the wood's back row and the stand around the monolith.
 
 
 func _author_cottage() -> void:
@@ -346,6 +415,132 @@ func _author_wilds() -> void:
 		for y in range(2, 6):
 			if _hash(x, y) % 5 == 0:
 				_stamp(walls, Vector2i(x, y), "walls", "hedge", true)
+
+
+# ---------- the wood: the second area, and the road that says so ----------
+# A second place the player can reach is only a place if they can see how to get
+# there. The paddock already has one gate and one lane, and a second area with
+# no opening the player can find from where they stand reads as scenery painted
+# beyond the fence, which is exactly what the user's report said. So this pass
+# authors three things as one gesture: an opening in the west fence on the same
+# row the door and the yard already share, cobbles of the same tile the lane
+# uses running through that opening and on into the trees, and the wood's own
+# ground under it. The road is the wood's near row, so the treeline stands one
+# row north of the cobbles: the player gathers from the road without walking
+# through a trunk, and the lit posts flank the opening the way the south gate's
+# posts do.
+func _author_wood() -> void:
+	var ground := layer("ground")
+	var walls := layer("walls")
+	var build_kit := layer("build_kit")
+	var litter := _names_starting_with("ground", "leaf_litter")
+	var tree_kinds := _names_starting_with("walls", "tree_")
+	assert(litter.size() > 1 and tree_kinds.size() > 1,
+		"the wood needs two litter phases and two tree kinds")
+	var back := WOOD.position.y
+	var near := WOOD.position.y + WOOD.size.y - 2 # the row above the road
+
+	# The wood's floor is a ground tile, not a prop: the player walks on it, and
+	# the Y-sorted trees and wild plants sort against it the way a worker sorts
+	# against the deck. The two phases are picked by hash for the same reason
+	# the soil pair is - one litter tile rules the fallen matter into lines.
+	# The floor covers the whole rect including the row the road runs on, with
+	# the cobbles asked about first: leaf litter that stopped a row short of
+	# the path would leave a band of grass between the cobbles and the trees,
+	# and a player standing on the road would be standing on the paddock's
+	# ground while looking into the wood.
+	for y in range(WOOD.position.y, WOOD.position.y + WOOD.size.y):
+		for x in range(WOOD.position.x, WOOD.position.x + WOOD.size.x):
+			if _is_road(x, y):
+				continue
+			_stamp(ground, Vector2i(x, y), "ground",
+					litter[_hash(x, y) % litter.size()], false)
+
+	# What stands in it is decided before anything is stamped, because a stamp
+	# covers a cell and the trees, the hedges and the forage rows must not
+	# land on each other: a tree in the middle of a forage row reads as a
+	# trunk growing out of a garden, and a plant in front of a trunk is
+	# invisible behind its own canopy.
+	var tree: Array[Vector2i] = []
+	for y in range(WOOD.position.y + 1, near + 1, 2):
+		# the wood's own fence line, on both edges: a wood with no edge at all
+		# floats into the grass, and the trunk line is what says the ground
+		# under it is a different place
+		tree.append(Vector2i(WOOD.position.x, y))
+		tree.append(Vector2i(WOOD.position.x + WOOD.size.x - 1, y))
+	for x in range(WOOD.position.x + 2, WOOD.position.x + WOOD.size.x - 1, 3):
+		tree.append(Vector2i(x, back)) # the back of the stand, on the wood's own top row
+		tree.append(Vector2i(x + 1, near))
+	var grove: Array[Vector2i] = [
+		Vector2i(4, 6), Vector2i(10, 4), Vector2i(7, 8), Vector2i(4, 12), Vector2i(11, 10),
+	]
+	for cell in grove:
+		tree.append(cell)
+
+	var planted: Dictionary[Vector2i, bool] = {}
+	for cell in tree:
+		if not Grid.in_world(cell) or planted.has(cell):
+			continue
+		planted[cell] = true
+		# Two kinds, alternated by the same hash that picks the ground phase: a
+		# stand of one shape reads as a plantation, and the bare one carries the
+		# eldritch half. Tall art is stamped from its own base cell; `_stamp`
+		# writes the rows above.
+		_stamp(walls, cell, "walls",
+				tree_kinds[_hash(cell.x, cell.y) % tree_kinds.size()], true)
+	for x in range(WOOD.position.x + 1, WOOD.position.x + WOOD.size.x - 1):
+		var cell := Vector2i(x, back)
+		if planted.has(cell):
+			continue # the trunk does the job there
+		# A hedge is a length of boundary, so it is stamped where the wood has
+		# an edge. It fills its cell top to bottom, so a lone hedge between two
+		# trunks would read as a bush rather than a wall; along the back row it
+		# is a wall, and it is the same reason a fence line gets a post every
+		# fifth row rather than at the ends.
+		_stamp(walls, cell, "walls", "hedge", true)
+
+	# The understory: the gaps between the trunks and the road. A plant is only
+	# listed where nothing stands and nothing stands in front of it - a tree one
+	# row south draws its canopy over this cell, and a crop that cannot be seen
+	# is a crop that cannot be gathered. Then a hash thins it and jitters the
+	# lattice, because an even grid of plants at even spacing is what a BED looks
+	# like, and this is the half of the farm nobody planted. The lattice says
+	# how thick the understory is; the hash decides that the same wood is the
+	# same stand every run, which is what keeps a capture pair a fair
+	# comparison. It is counted up FROM the near edge, because the wood has
+	# to offer something to the player the moment they step off the cobbles:
+	# an understory that only starts halfway back is a plot to hunt for,
+	# which is the same complaint as a door that is hard to find.
+	var seen: Dictionary[Vector2i, bool] = {}
+	for y in range(near - 1, back - 1, -3):
+		for x in range(WOOD.position.x + 2, WOOD.position.x + WOOD.size.x - 1, 2):
+			if _hash(x, y) % 4 == 0:
+				continue
+			var cell := Vector2i(x + _hash(x, y) % 2, y + _hash(y, x) % 2)
+			if seen.has(cell) or planted.has(cell) or planted.has(cell + Vector2i(0, 1)):
+				continue
+			# The self-check re-reads this from the ground layer rather than
+			# trusting this loop, which is what keeps `grows_wild` honest.
+			seen[cell] = true
+			forage_cells.append(cell)
+
+	# The door: two lit posts flanking the opening in the west fence, on the
+	# grass just outside it so the road runs between them. A gate with nothing
+	# on either side of it reads as a plank missing from the fence; the same
+	# jamb-and-lantern logic the south gate uses, and the light goes in the
+	# glass 44px above the base, not at the middle of the prop.
+	#
+	# The south post stands a row FURTHER out than the north one, and that is
+	# not symmetry for its own sake: a 64px post draws the row above its base,
+	# so a post based at `YARD_ROW + 1` would stand in the cobbles and put its
+	# own body over the road - the two of them would pinch the walking line
+	# shut at the very place it is supposed to be easiest to walk through.
+	# Measured before the offset: `open(15,17)` was false, and with (15,16)
+	# and (15,18) solid too there was no way past column 15 at all.
+	for post in [Vector2i(FARMSTEAD.position.x - 1, YARD_ROW - 1),
+			Vector2i(FARMSTEAD.position.x - 1, YARD_ROW + 2)]:
+		_stamp(build_kit, post, "build_kit", "lantern_post_32x64", true)
+		light_anchors.append(Grid.feet_px(post) + Vector2(0, -44))
 
 
 # `cell` is the BASE cell (the one the feet stand on). Art taller or wider than

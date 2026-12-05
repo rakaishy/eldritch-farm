@@ -55,6 +55,10 @@ func _ready() -> void:
 	field.name = "Crops"
 	stage.add_child(field)
 	field.build(kit, world.beds, cycle)
+	# The wood's stand, after the beds and before the player: the two are different
+	# kinds of planting (see CropField.plant_wild) and the order is not, but saying
+	# it here is what keeps "what is planted" one idea in one place.
+	field.plant_wild(world.forage_cells)
 
 	actor = Actor.new()
 	actor.name = "Player"

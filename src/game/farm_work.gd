@@ -33,6 +33,12 @@ const KEY_SOW := KEY_J
 const KEY_WATER := KEY_K
 const KEY_REAP := KEY_L
 const KEY_UPROOT := KEY_SEMICOLON
+# The wood's verb. It is the only key that puts a seed INTO the store, and it
+# only works on a plant the manifest says grows wild - so the whole "the store
+# is out" state has a way out that is not walking to the sign and picking a
+# different seed, which is what the deferred seed-collecting pass was written
+# against.
+const KEY_GATHER := KEY_G
 const REACH := 3 # how far down the row a press reaches
 const FLASK_CAP := 3
 # 4.7 has no `Vector2i.NONE`, and world cells are 0-based, so a negative pair
@@ -97,7 +103,7 @@ func build(asset_kit: AssetKit, world_ref: GameWorld, actor_ref: Actor,
 	# prompt naming `J` can be pressed back as `KEY_SOW` and be a bug at all.
 	for code_value in VERB_CHARS:
 		_char_code[String(VERB_CHARS[code_value])] = int(code_value)
-	_keys = [KEY_SOW, KEY_WATER, KEY_REAP, KEY_UPROOT]
+	_keys = [KEY_SOW, KEY_WATER, KEY_REAP, KEY_UPROOT, KEY_GATHER]
 	# The seed keys come from the manifest's `hand_keys` string, one character per
 	# species in the same order the crops layer lists them, so a species added to
 	# the manifest adds a key here and a row in the inventory panel at the same
@@ -196,6 +202,8 @@ func _press(key: int) -> void:
 			_do_reap()
 		KEY_UPROOT:
 			_do_uproot()
+		KEY_GATHER:
+			_do_gather()
 
 
 # `pick_seed` is public because it is a verb: the number keys go through it, and
@@ -264,6 +272,7 @@ const H_WAIT := 5 # a real verb is aimed at it, the sky will not allow it
 const H_SOW := 6
 const H_REFILL := 7 # the pouch is empty, the store is not
 const H_EMPTY := 8 # no seed anywhere: the farm is out
+const H_SEED := 9 # a wild plant with seed in it: the wood's verb works here
 
 # The two answers, named by the palette rather than by an index. The aim cursor
 # tints with these, and the manifest keys its two hint plates by them, so the
@@ -273,7 +282,7 @@ const TINT_YES := "harvest_gold"
 const TINT_NO := "rust_red"
 
 const VERB_CHARS := {
-	KEY_J: "J", KEY_K: "K", KEY_L: "L", KEY_SEMICOLON: ";",
+	KEY_J: "J", KEY_K: "K", KEY_L: "L", KEY_SEMICOLON: ";", KEY_G: "G",
 }
 
 var _hint_state := H_NONE
@@ -288,7 +297,14 @@ func _update_hint() -> void:
 	if _aim_index >= 0:
 		# Aimed at a plant: the verb is picked the way the player would.
 		kind = field.kind_of(_aim_index)
-		if field.ripe(_aim_index):
+		if field.ripe(_aim_index) and field.is_wild_kind(kind):
+			# A wild plant was never sowed and nobody is going to reap it: the
+			# thing it is FOR is the seed it carries, so that is the key offered
+			# when it has set seed. A wild plant short of ripe still takes the
+			# ordinary verbs below, because water and clearing work on it.
+			code = KEY_GATHER
+			state = H_SEED if field.awake(_aim_index) else H_WAIT
+		elif field.ripe(_aim_index):
 			code = KEY_REAP
 			state = H_REAP if field.awake(_aim_index) else H_WAIT
 		elif not field.awake(_aim_index):
@@ -360,9 +376,15 @@ func _hint_word(state: int, kind: int) -> String:
 			return "take that seed"
 		H_EMPTY:
 			return "out of seeds"
+		H_SEED:
+			# The wood's answer, in the same register as the others: what the
+			# key does to the thing under the cursor.
+			return "gather its seed"
 		H_WAIT:
-			# Names the sky that crop belongs to, which is the rule being taught.
-			return "waits for %s" % ("dark" if field.is_night_kind(kind) else "day")
+			# Names the sky that crop belongs to, which is the rule being taught,
+			# and it is the same words the sowing refusal uses: two phrasings of
+			# one rule read as two rules.
+			return "waits for %s" % _wants_sky(kind)
 	return ""
 
 
@@ -440,8 +462,8 @@ func _do_sow() -> void:
 	if not field.can_sow(hand_kind):
 		# the seed is legal, the sky is not: this is the whole teaching moment of
 		# the pass, so the message names the species and the sky it wants.
-		var wants := "the dark" if field.is_night_kind(hand_kind) else "the light"
-		_refuse("%s takes root in %s, not here" % [field.species_id(hand_kind), wants])
+		_refuse("%s takes root in %s, not here" % [
+			field.species_id(hand_kind), _wants_sky(hand_kind)])
 		return
 	if field.sow(cell, hand_kind):
 		# The seed leaves the pouch only when the ground took it. A sowing that
@@ -500,6 +522,43 @@ func _do_reap() -> void:
 	status_ok = true
 	status = "reaped %s at %d,%d: it was holding %s" % [
 		field.species_id(field.kind_of(index)), cell.x, cell.y, String(taken["name"])]
+
+
+func _do_gather() -> void:
+	# The wood's verb: take the seed, leave the plant. This is the only press that
+	# puts a seed INTO the store, so it is the answer to "the store is out" that
+	# does not need a new rule - the store's own `give_seed` is still the only
+	# place a seed can be invented.
+	var cell := _find_target(MODE_PLANTED)
+	if cell == NO_CELL:
+		_refuse("nothing growing in reach")
+		return
+	var index := field.index_at(cell)
+	var kind := field.kind_of(index)
+	if not field.is_wild_kind(kind):
+		# A bed crop is something the player sowed and can reap; "gather" would
+		# ask them to do the wood's job in a bed, so the refusal names the verb
+		# that works there rather than inventing a fourth answer.
+		_refuse("%s is a bed crop: reap it" % field.species_id(kind))
+		return
+	if not field.ripe(index):
+		_refuse("%s holds no seed yet" % field.species_id(kind))
+		return
+	if not field.awake(index):
+		_refuse("%s sets seed in %s" % [field.species_id(kind), _wants_sky(kind)])
+		return
+	if field.gather(index).is_empty():
+		_refuse("it will not let go of its seed")
+		return
+	status_ok = true
+	status = "gathered from the %s at %d,%d: the store holds %d" % [
+		field.species_id(kind), cell.x, cell.y, field.store_total()]
+
+
+func _wants_sky(kind: int) -> String:
+	# One phrasing for "which sky this species belongs to", shared by the sowing
+	# refusal and this one: two wordings of the same rule read as two rules.
+	return "the dark" if field.is_night_kind(kind) else "the light"
 
 
 func _do_uproot() -> void:
@@ -691,6 +750,26 @@ func self_test() -> PackedStringArray:
 		fails.append("the aim ray did not reach the bed in front of the worker")
 	elif field.index_at(aim) < 0:
 		fails.append("the aim ray missed the plant it was pointed at")
+	# --- the wood's verb, pointed at the wrong kind of plant ----------------
+	# The gather key only works on a plant the manifest says grows wild, so the
+	# same press over a bed crop has to refuse and name the verb that belongs
+	# there. Asserted at the pose the aim ray above just proved, because a
+	# test about the wrong-key branch aimed at empty ground would be a test
+	# about nothing.
+	var bed_aim := field.index_at(aim)
+	if bed_aim < 0:
+		fails.append("the bed pose has no plant to refuse a gather for")
+	else:
+		_update_aim()
+		_update_hint()
+		if hint_key == "G":
+			fails.append("the panel offered the wood's verb over a bed crop")
+		var store_bed := field.store_total()
+		_press(_key_code("G"))
+		if field.store_total() != store_bed:
+			fails.append("a gather in a bed invented a seed")
+		elif field.index_at(aim) != bed_aim:
+			fails.append("a gather in a bed moved the crop it was pointed at")
 	# The bank is all it takes to refill: the test stands the worker in the
 	# pond's edge and checks the flask comes full without a verb being pressed.
 	actor.position = Grid.feet_px(Vector2i(12, 24))
@@ -742,7 +821,7 @@ func self_test() -> PackedStringArray:
 	actor.facing_name = "up"
 	_update_aim()
 	_update_hint()
-	if hint_ok or hint_key != "J" or not hint_text.contains("waits for day"):
+	if hint_ok or hint_key != "J" or not hint_text.contains(_wants_sky(hand_kind)):
 		fails.append("the panel did not name the sky the sowing waits for")
 	_press(KEY_SOW)
 	if field.plant_count() != plants_dark:
@@ -752,6 +831,169 @@ func self_test() -> PackedStringArray:
 		# ground took it, so a player who misreads the sky does not also lose
 		# the seed. This is the other half of "sowing costs a seed".
 		fails.append("a sowing the panel refused spent a seed")
+	# --- the wood: a door that can be walked through, and the road to it ----
+	# The second area is only a second area if the player can get there and
+	# find something to act on, and neither half of that can be shown by one
+	# still frame: the route is a line across two areas, and gathering is a
+	# verb that moves a seed into a store the player is reading. Asserted as
+	# tiles the render draws, the same shape `_is_soil` is checked with, so a
+	# layout edit that quietly removes the opening or a stretch of cobbles fails
+	# here instead of becoming another report that the wood is hard to find.
+	var door := world.WEST_GATE
+	if not world.tile_at("walls", door).is_empty():
+		fails.append("the west fence has no opening on the road's row")
+	elif not world.open(door):
+		fails.append("the wood's door is not something the player can walk through")
+	elif world.tile_at("walls", door + Vector2i(0, -1)) != "fence_post_v":
+		fails.append("the wood's door has no jamb above it")
+	elif world.tile_at("walls", door + Vector2i(0, 1)) != "fence_post_v":
+		fails.append("the wood's door has no jamb below it")
+	if world.road_cells.size() < 12:
+		fails.append("there is no route worth calling a road")
+	# The route as a walk, not as a rectangle: flood the cobbles from one end
+	# and require the far end to be reachable, so a gap anywhere in the line
+	# - the lane, the yard row, or the leg into the trees - fails as the bug
+	# the player actually complains about. Which end is which is read from the
+	# cells themselves, so the test follows the layout rather than copying it.
+	var road_here: Dictionary[Vector2i, bool] = {}
+	var lo := Vector2i(4096, 4096)
+	var hi := Vector2i(-4096, -4096)
+	for road_cell in world.road_cells:
+		if world.tile_at("ground", road_cell) != "path_stone":
+			fails.append("a road cell is not cobbles at %d,%d" % [road_cell.x, road_cell.y])
+		road_here[road_cell] = true
+		lo = Vector2i(mini(lo.x, road_cell.x), mini(lo.y, road_cell.y))
+		hi = Vector2i(maxi(hi.x, road_cell.x), maxi(hi.y, road_cell.y))
+	var west_end := Vector2i(lo.x, world.YARD_ROW)
+	var south_end := Vector2i(world.GATE_X, hi.y)
+	var reached: Dictionary[Vector2i, bool] = {}
+	var queue: Array[Vector2i] = [west_end]
+	var dirs: Array[Vector2i] = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
+	while not queue.is_empty():
+		var here: Vector2i = queue.pop_back()
+		if reached.has(here):
+			continue
+		reached[here] = true
+		for step in dirs:
+			if road_here.has(here + step):
+				queue.append(here + step)
+	if reached.size() != road_here.size():
+		fails.append("the road is broken: only %d of %d cobbles are reachable" % [
+			reached.size(), road_here.size()])
+	elif not world.open(west_end) or not world.open(south_end):
+		fails.append("the road's own ends are not places to stand")
+	for forage_cell in world.forage_cells:
+		if not world.grows_wild(forage_cell):
+			fails.append("a forage cell is not the wood's ground at %d,%d" % [
+				forage_cell.x, forage_cell.y])
+	if world.grows_wild(plot[0]):
+		fails.append("a bed counts as the wood's ground")
+	# Standing on the road and looking north is the gather pose. The test finds
+	# one that really reaches: a trunk or another plant one row short would
+	# make the panel answer about a different cell than the one being asserted,
+	# which is the same reason the empty-pouch block above moves one column.
+	var pose_wood := actor.position
+	var facing_wood := actor.facing_name
+	var stand_cell := Vector2i.ZERO
+	var stand_from := Vector2i.ZERO
+	# The pose is taken FROM the cobbles, at every distance the reach allows:
+	# the road runs up to the trees so that standing on it is enough to do
+	# something, and a stand whose plants only start halfway back is the same
+	# complaint as a door that is hard to find. So this is asserted rather
+	# than hoped for, and the failure names the promise the path makes.
+	for forage_cell in world.forage_cells:
+		for back_step in range(1, REACH + 1):
+			var from_cell := forage_cell + Vector2i(0, back_step)
+			if world.tile_at("ground", from_cell) != "path_stone" or not world.open(from_cell):
+				continue # not the road: this pose would not test the promise
+			actor.position = Grid.feet_px(from_cell)
+			actor.facing_name = "up"
+			if _find_target(MODE_PLANTED) != forage_cell:
+				continue # something nearer is on the line
+			var candidate := field.index_at(forage_cell)
+			if candidate < 0 or not field.ripe(candidate):
+				continue
+			if not field.is_wild_kind(field.kind_of(candidate)):
+				continue
+			if not field.awake(candidate):
+				continue # this pose belongs to the sky the stand's kind wants
+			stand_cell = forage_cell
+			stand_from = from_cell
+			break
+		if stand_cell != Vector2i.ZERO:
+			break
+	if stand_cell == Vector2i.ZERO:
+		fails.append("the cobbles end where the wood's reach begins")
+	else:
+		var gathered := field.index_at(stand_cell)
+		# The pose is the claim, so it is stated where it is used: a worker on
+		# the cobbles, aiming at a plant the wood grew.
+		if world.tile_at("ground", stand_from) != "path_stone":
+			fails.append("the gather pose is not standing on the cobbles")
+		# The sky first, while the plant still carries its seed: a wild night
+		# plant under a day sky has to refuse in the panel's own colours, and
+		# the press must cost nothing. Asserted before the gather because
+		# afterwards the plant is no longer ripe, and the panel would honestly
+		# be answering about water - which is also the bug this order found.
+		cycle.phase = 0.10
+		cycle._process(0.0)
+		_update_aim()
+		_update_hint()
+		if hint_ok or hint_key != _key_char(KEY_GATHER) or hint_tint != TINT_NO:
+			fails.append("the wood's verb is not a refusal under a day sky (%s/%s)" % [
+				hint_key, hint_text])
+		elif not hint_text.contains("dark"):
+			fails.append("the panel did not name the sky the gathering waits for")
+		var store_sky := field.store_total()
+		_press(_key_code(hint_key))
+		if field.store_total() != store_sky:
+			fails.append("a gathering the panel refused spent a seed")
+		elif field.stage_of(gathered) != field.frames - 1:
+			fails.append("a gathering the panel refused changed the plant")
+		# Back under the sky the wood belongs to: the same key, now promised
+		# in gold, and it works.
+		cycle.phase = 0.85
+		cycle._process(0.0)
+		_update_aim()
+		_update_hint()
+		if hint_key != _key_char(KEY_GATHER) or not hint_ok or hint_tint != TINT_YES:
+			fails.append("the panel did not offer the wood's verb in its own sky (%s/%s)" % [
+				hint_key, hint_text])
+		elif not hint_text.contains("seed"):
+			fails.append("the panel's wood answer did not say what the key takes")
+		var store_wood := field.store_total()
+		_press(_key_code(hint_key))
+		# The store is the whole point: gathering is where a farm's seed comes
+		# FROM, so this is the only press that puts one back, and it has to
+		# move the number the inventory panel shows by exactly one.
+		if field.store_total() != store_wood + 1:
+			fails.append("the key the panel named did not put a seed in the store")
+		elif field.index_at(stand_cell) != gathered:
+			fails.append("gathering uprooted the plant instead of taking its seed")
+		elif field.stage_of(gathered) != field.frames - 2:
+			fails.append("a gathered plant did not fall back to its seed stage")
+		elif not field.needs_water(gathered):
+			fails.append("a gathered plant does not ask for water again")
+		elif field.ripe(gathered):
+			fails.append("a gathered plant went on holding its seed")
+	# A trunk is not something you walk through, and the wood's floor is only
+	# a place because its edges are not: inside the bounds the forage cells
+	# imply (taken from those cells, so the test follows the layout instead of
+	# copying a rectangle) anything the walls layer draws as a tree has to
+	# block the worker.
+	var trunks := 0
+	for y in range(lo.y - 2, hi.y + 3):
+		for x in range(lo.x - 2, hi.x + 3):
+			var stand := Vector2i(x, y)
+			if not world.tile_at("walls", stand).begins_with("tree"):
+				continue
+			trunks += 1
+			if world.open(stand):
+				fails.append("a trunk is walkable at %d,%d" % [x, y])
+	if trunks < 4:
+		fails.append("the wood has too few trunks to read as a wood")
+	actor.position = pose_wood
+	actor.facing_name = facing_wood
 	# `give_seed` is the hook a reaped plant will use when the seed-collecting
 	# pass lands, so the store has to move by exactly one: a harvest that
 	# quietly invents or destroys a seed is invisible on screen and wrong in

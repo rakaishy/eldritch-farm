@@ -122,6 +122,29 @@ newtile() {
   magick -size "${T}x${T}" "xc:$1" "$SB/tiles/$2.png"
 }
 
+leaf_marks() { # $1 = file, then one quoted record per mark: "x,y WxH colour".
+  # Fallen leaves, litter, gravel at 32px are *discrete marks*, and a mark that
+  # is 1 pixel is invisible at 1:1 while a 2x2 square or a 3x1 run reads as one
+  # object. The first leaf-litter pass drew single points plus full-width lines,
+  # which came back in the render as dark lines crossing every tile - a notepad,
+  # not leaf litter - so the marks here are sized and placed as data, hard-coded
+  # rather than RNG-drawn: the two phases differ by where the matter sits, and
+  # that has to stay byte-stable for the capture diffs to mean anything.
+  local f="$1" record x y w h colour
+  local -a args=() parts
+  shift
+  for record in "$@"; do
+    read -r -a parts <<< "$record"
+    x="${parts[0]%,*}"
+    y="${parts[0]#*,}"
+    w="${parts[1]%x*}"
+    h="${parts[1]#*x}"
+    colour="${parts[2]}"
+    args+=( -fill "$colour" -draw "rectangle $x,$y $((x + w - 1)),$((y + h - 1))" )
+  done
+  magick "$f" "${args[@]}" "$f"
+}
+
 oval() { # $1 cx $2 cy $3 rx $4 ry: a filled ellipse stepped into one-pixel
   # rows of rectangles. Print-only, so command substitution is safe here (unlike
   # rnd_below, which carries RNG state). Vector `ellipse` antialiases in this
@@ -202,6 +225,55 @@ magick "$SB/tiles/path_stone.png" \
   -draw "rectangle 2,2 4,3 rectangle 10,2 12,3 rectangle 18,2 20,3 rectangle 26,2 28,3 rectangle 2,10 4,11 rectangle 18,10 20,11 rectangle 2,18 4,19 rectangle 10,18 12,19 rectangle 26,18 28,19 rectangle 10,26 12,27 rectangle 18,26 20,27" \
   -fill "$(get chisel_hi)" -draw "point 3,2 point 19,10 point 11,26" \
   "$SB/tiles/path_stone.png"
+
+# Wood floor. The paddock's grass stops at the tree line, and a wood whose floor
+# is the same grass as the field is a copse drawn on a lawn. Base is grass_dark:
+# one step below the field's own grass_mid, so the wood reads as shaded ground
+# rather than as a hole (grass_shadow is near-black at tile size, which is the
+# failure the beds' first pass hit: dark on dark reads as a stripe, not as shade).
+# Twigs are horizontal, 1px, at the same heights in both phases for the same
+# reason the furrows are: a twig whose y differs per tile steps at every seam
+# and the floor reads as scattered planks. The second phase breaks the twigs open
+# and adds a bare patch instead of moving them. The dark ground cover at the
+# bottom of each tile is a broken span, not a full-width line: a line that runs
+# edge to edge rules every row of the wood into a notepad, which is the failure
+# the pond's waves had. The two phases put their spans on different rows and
+# different columns so they never stack into one continuous line.
+newtile "$(get grass_dark)" leaf_litter
+magick "$SB/tiles/leaf_litter.png" -fill "$(get timber_shadow)" \
+  -draw "rectangle 4,6 11,7 rectangle 20,14 27,15 rectangle 6,22 13,23 rectangle 22,27 29,28" \
+  "$SB/tiles/leaf_litter.png"
+leaf_marks "$SB/tiles/leaf_litter.png" \
+  "4,4 2x2 $(get timber_mid)" "12,6 3x1 $(get timber_light)" "22,3 2x2 $(get timber_mid)" \
+  "8,10 2x3 $(get timber_light)" "18,12 2x2 $(get rust_red)" "26,9 1x2 $(get timber_light)" \
+  "2,14 3x1 $(get timber_mid)" "14,16 2x2 $(get leaf_fresh)" "24,18 2x2 $(get timber_light)" \
+  "6,20 2x2 $(get timber_mid)" "19,22 3x1 $(get timber_mid)" "29,21 2x2 $(get rust_red)" \
+  "10,26 2x2 $(get timber_light)" "21,28 2x3 $(get timber_mid)" "3,28 1x2 $(get leaf_fresh)" \
+  "16,30 2x2 $(get timber_light)" "27,30 2x2 $(get timber_mid)"
+magick "$SB/tiles/leaf_litter.png" \
+  -fill "$(get timber_shadow)" -draw "rectangle 9,11 9,14 rectangle 17,24 17,27" \
+  -fill "$(get harvest_gold)" -draw "point 13,7 point 25,19 point 8,25" \
+  -fill "$(get bone)" -draw "point 28,13 point 5,18" \
+  "$SB/tiles/leaf_litter.png"
+speckle "$SB/tiles/leaf_litter.png" 20 "$(get grass_shadow)" "$(get timber_dark)" "$(get grass_high)"
+
+newtile "$(get grass_dark)" leaf_litter_2
+magick "$SB/tiles/leaf_litter_2.png" -fill "$(get timber_shadow)" \
+  -draw "rectangle 15,5 23,6 rectangle 2,13 10,14 rectangle 21,20 28,21 rectangle 7,26 15,27" \
+  "$SB/tiles/leaf_litter_2.png"
+leaf_marks "$SB/tiles/leaf_litter_2.png" \
+  "18,4 2x2 $(get timber_light)" "6,7 3x1 $(get timber_mid)" "27,6 2x2 $(get timber_light)" \
+  "11,9 2x3 $(get timber_mid)" "22,10 2x2 $(get rust_red)" "2,10 1x2 $(get leaf_fresh)" \
+  "14,13 2x2 $(get timber_light)" "25,14 2x2 $(get timber_mid)" "7,17 3x1 $(get timber_mid)" \
+  "19,16 2x2 $(get leaf_fresh)" "29,18 2x2 $(get timber_light)" "12,19 2x2 $(get timber_mid)" \
+  "24,23 3x1 $(get timber_light)" "4,22 2x2 $(get timber_light)" "17,25 2x3 $(get timber_mid)" \
+  "9,29 2x2 $(get rust_red)" "28,28 2x2 $(get timber_mid)"
+magick "$SB/tiles/leaf_litter_2.png" \
+  -fill "$(get timber_shadow)" -draw "rectangle 24,11 24,14 rectangle 13,21 13,24" \
+  -fill "$(get harvest_gold)" -draw "point 20,11 point 3,15 point 26,24" \
+  -fill "$(get bone)" -draw "point 8,12 point 18,29" \
+  "$SB/tiles/leaf_litter_2.png"
+speckle "$SB/tiles/leaf_litter_2.png" 24 "$(get grass_shadow)" "$(get grass_high)" "$(get timber_dark)"
 
 # Deep water: no filled band. The first pass laid water_mid2 across the lower
 # third of a water_deep base, which tiled as a hard dark step. A mid base with
@@ -345,13 +417,29 @@ magick -size "${T}x${T}" xc:none \
   -fill "$(get timber_light)" -draw "rectangle 12,6 12,31" \
   "$SB/tiles/fence_post_v.png"
 
-newtile "$(get grass_dark)" hedge
-for x in 0 4 8 12 16 20 24 28; do
-  magick "$SB/tiles/hedge.png" -fill "$(get grass_mid)" \
-    -draw "roundrectangle $x,6,$((x + 6)),30,4,4" "$SB/tiles/hedge.png"
-done
-speckle "$SB/tiles/hedge.png" 30 "$(get grass_shadow)" "$(get grass_high)" "$(get leaf_fresh)"
-magick "$SB/tiles/hedge.png" -fill "$(get rust_red)" -draw "point 7,12 point 19,18 point 26,10" "$SB/tiles/hedge.png"
+# A hedge is a length of leafy wall, and GameWorld stamps it in lines, so the
+# mass has to fill the cell edge to edge with a top that reads as boughs. The
+# first pass stepped eight 7px columns across the tile, and in a run that came
+# back as a row of uprights with leaves on them: an object standing in the
+# ground rather than a piece of boundary. Three domes across the top - the same
+# `oval` steps the trees use - body below them, shadow at the foot, grass fringe
+# where it meets the ground.
+# The canvas is transparent, unlike the fence tiles: a fence draws its rails
+# over grass and wants the ground behind them to be grass, but a hedge on the
+# wood's boundary has the wood's own floor behind it. An opaque grass canvas
+# painted a flat rectangle in the gaps above the bough line, which reads as a
+# wall of nothing. The litter layer shows through instead.
+magick -size "${T}x${T}" xc:none "$SB/tiles/hedge.png"
+magick "$SB/tiles/hedge.png" \
+  -fill "$(get night_base)" -draw "$(oval 6 13 5 5) $(oval 16 11 7 7) $(oval 26 13 5 5) rectangle 0,13 31,31" \
+  -fill "$(get grass_dark)" -draw "$(oval 6 13 4 4) $(oval 16 11 6 6) $(oval 26 13 4 4) rectangle 1,14 30,31" \
+  -fill "$(get grass_mid)" -draw "rectangle 2,15 9,17 rectangle 12,15 21,16 rectangle 24,16 29,18 rectangle 1,20 9,22 rectangle 13,20 24,22 rectangle 3,25 11,26 rectangle 16,24 28,25" \
+  -fill "$(get grass_high)" -draw "rectangle 5,10 7,10 rectangle 13,10 18,10 rectangle 24,10 26,10 rectangle 2,15 6,15 rectangle 14,15 17,15 rectangle 25,16 28,16" \
+  -fill "$(get leaf_fresh)" -draw "rectangle 9,18 10,19 rectangle 21,22 22,23 rectangle 4,23 5,24 rectangle 27,19 28,20" \
+  -fill "$(get grass_shadow)" -draw "rectangle 0,28 31,29 rectangle 6,27 9,27 rectangle 19,27 23,27" \
+  -fill "$(get night_base)" -draw "rectangle 0,30 31,31" \
+  -fill "$(get grass_light)" -draw "rectangle 0,30 2,31 rectangle 9,30 11,31 rectangle 21,30 23,31" \
+  "$SB/tiles/hedge.png"
 
 newtile "$(get grass_mid)" stone_small
 magick "$SB/tiles/stone_small.png" -fill "$(get stone_mid)" -draw "roundrectangle 8,14 24,31,3,3" \
@@ -365,6 +453,61 @@ magick -size "${T}x$((T * 2))" xc:none \
   -stroke "$(get stone_shadow)" -strokewidth 1 -draw "line 12,30 18,44" -stroke none \
   -fill "$(get bio_teal)" -draw "point 9,50 point 22,56 point 14,60" \
   "$SB/tiles/monolith_32x64.png"
+
+# ---------- the wood: its own floor and its trees ----------
+# A wood is the largest single mass in the frame, so it is the one place where an
+# antialiased edge would put a colour on screen that nothing else in the game
+# draws. The check at the bottom of this file therefore asserts every pixel of
+# these four tiles is a palette colour, and the canopy is stepped from one-pixel
+# rows with oval() (vector `ellipse` antialiases in this build and the AA-off
+# define does nothing). Trees are 32x64 on the 32 grid, like monolith_32x64:
+# GameWorld._stamp writes them from the row above so the trunk's foot stays
+# on the ground line.
+# Two kinds, because a stand of one shape reads as a plantation: the dark one is
+# the mass, the bare one carries the eldritch half (forked limbs, a broken
+# crown, nothing that could read as orchard). The trunk is the same wood ramp
+# the fence is built from, so a tree is made of the material the paddock is
+# fenced with; the canopy is three tones of the grass ramp with night_base as
+# its outer edge, because grass_shadow alone against the wood floor is dark on
+# dark - the failure the beds' first pass hit.
+magick -size "${T}x$((T * 2))" xc:none \
+  -fill "$(get night_base)" -draw "$(oval 8 14 8 9) $(oval 22 12 9 10) $(oval 15 26 11 11) $(oval 26 26 6 6) $(oval 4 24 5 6)" \
+  -fill "$(get grass_shadow)" -draw "$(oval 8 14 7 8) $(oval 22 12 8 9) $(oval 15 26 10 10) $(oval 26 26 5 5) $(oval 4 24 4 5)" \
+  -fill "$(get grass_dark)" -draw "$(oval 7 12 4 5) $(oval 21 10 5 6) $(oval 13 24 6 6) $(oval 24 24 4 4)" \
+  -fill "$(get grass_mid)" -draw "$(oval 10 18 3 3) $(oval 19 21 3 3) $(oval 26 15 2 2)" \
+  -fill "$(get grass_high)" -draw "rectangle 5,5 8,5 rectangle 18,2 21,2 rectangle 2,10 4,10 rectangle 12,15 14,15" \
+  -fill "$(get timber_shadow)" -draw "rectangle 10,26 19,26 rectangle 13,17 13,26 rectangle 17,20 17,28 rectangle 7,22 13,22 rectangle 19,24 25,24" \
+  -fill "$(get timber_dark)" -draw "rectangle 13,30 18,63" \
+  -fill "$(get timber_shadow)" -draw "rectangle 12,32 12,63 rectangle 19,34 19,63" \
+  -fill "$(get worked_wood)" -draw "rectangle 14,36 14,61" \
+  -fill "$(get timber_shadow)" -draw "rectangle 10,58 12,60 rectangle 19,58 21,60" \
+  -fill "$(get timber_dark)" -draw "rectangle 9,61 12,63 rectangle 19,60 22,63" \
+  -fill "$(get leaf_fresh)" -draw "rectangle 16,46 17,47 rectangle 13,52 14,53" \
+  -fill "$(get bio_teal)" -draw "point 15,50 point 17,55 point 14,58" \
+  "$SB/tiles/tree_dark_32x64.png"
+
+# The bare tree is the eldritch half: a crown that failed. Every limb forks, and
+# the fork points are drawn as knots so the branching has a joint rather than
+# being two rectangles that touch; the trunk ends in a broken stub with an eyeless
+# socket in it, and the only mass it has left is two dead tufts at a limb tip.
+magick -size "${T}x$((T * 2))" xc:none \
+  -fill "$(get timber_mid)" -draw "rectangle 13,14 18,63" \
+  -fill "$(get timber_shadow)" -draw "rectangle 12,16 12,63 rectangle 19,18 19,63" \
+  -fill "$(get timber_dark)" -draw "rectangle 12,16 12,17 rectangle 19,18 19,19" \
+  -fill "$(get timber_light)" -draw "rectangle 14,20 14,61" \
+  -fill "$(get timber_dark)" -draw "rectangle 11,26 14,29 rectangle 18,24 21,27 rectangle 14,10 17,13" \
+  -fill "$(get timber_dark)" -draw "rectangle 11,27 13,29 rectangle 8,23 10,25 rectangle 5,19 7,21 rectangle 5,14 6,20" \
+  -fill "$(get timber_dark)" -draw "rectangle 18,24 20,26 rectangle 21,20 23,22 rectangle 24,16 26,18 rectangle 25,12 26,19" \
+  -fill "$(get timber_dark)" -draw "rectangle 18,18 20,20 rectangle 21,14 23,16 rectangle 21,10 22,16" \
+  -fill "$(get timber_dark)" -draw "rectangle 11,16 13,18 rectangle 9,12 11,14 rectangle 9,8 10,15" \
+  -fill "$(get timber_dark)" -draw "rectangle 3,17 4,17 rectangle 27,25 28,25 rectangle 24,8 25,8 rectangle 4,30 8,30" \
+  -fill "$(get night_base)" -draw "$(oval 5 15 3 3) $(oval 21 9 3 3)" \
+  -fill "$(get ink)" -draw "rectangle 15,20 16,21" \
+  -fill "$(get bone)" -draw "point 16,36 point 15,44" \
+  -fill "$(get timber_dark)" -draw "rectangle 10,58 12,60 rectangle 19,58 21,60" \
+  -fill "$(get timber_dark)" -draw "rectangle 9,61 12,63 rectangle 19,60 22,63" \
+  -fill "$(get bio_teal)" -draw "point 15,48 point 17,53 point 14,57" \
+  "$SB/tiles/tree_bare_32x64.png"
 
 # ---------- building kit: ~40 snap-to-grid parts is what makes it feel player-made ----------
 kit() { magick -size "${T}x${T}" xc:none "$SB/props/$1.png"; }
@@ -879,11 +1022,12 @@ montage_geom() { # $1 out-prefix, $2 columns, rest = inputs
   mv "$out" "${prefix}_${wh}.png"
 }
 
-# 8 columns: the sheet lists exactly the tiles the manifest declares, and a
+# 7 columns: the sheet lists exactly the tiles the manifest declares, and a
 # multiple of the column count means the contact sheet has no ragged last row
-# (24 parts = 3 review rows). The 64px deck sits in a 64px cell with its
-# baselines on the same line as the tall parts, which is how it gets reviewed.
-montage_geom "$SB/tiles/tiles_sheet" 8 \
+# (28 parts = 4 review rows). The 64px deck and the tall art sit in 64px cells
+# with their baselines on the same line as everything else, which is how the
+# wood's trees get reviewed next to the monolith they share a grid with.
+montage_geom "$SB/tiles/tiles_sheet" 7 \
     "$SB/tiles/grass_0.png" "$SB/tiles/grass_1.png" "$SB/tiles/grass_2.png" "$SB/tiles/soil_tilled.png" \
     "$SB/tiles/soil_tilled_2.png" "$SB/tiles/path_stone.png" "$SB/tiles/water_deep.png" \
     "$SB/tiles/water_deep_2.png" "$SB/tiles/shore_water_n.png" "$SB/tiles/shore_water_s.png" "$SB/tiles/shore_water_e.png" \
@@ -891,7 +1035,8 @@ montage_geom "$SB/tiles/tiles_sheet" 8 \
     "$SB/tiles/shore_water_se.png" "$SB/tiles/shore_water_sw.png" \
     "$SB/tiles/fence_segment.png" "$SB/tiles/fence_segment_v.png" "$SB/tiles/fence_post.png" \
     "$SB/tiles/fence_post_v.png" "$SB/tiles/hedge.png" "$SB/tiles/stone_small.png" "$SB/tiles/monolith_32x64.png" \
-    "$SB/tiles/floor_32x32.png"
+    "$SB/tiles/floor_32x32.png" "$SB/tiles/leaf_litter.png" "$SB/tiles/leaf_litter_2.png" \
+    "$SB/tiles/tree_dark_32x64.png" "$SB/tiles/tree_bare_32x64.png"
 # 7 columns: the sheet lists exactly the parts the manifest declares, and a
 # multiple of the column count means the contact sheet has no ragged last row.
 # Two review rows of 7 is where a reviewer compares baselines; a 13-part kit
@@ -1035,27 +1180,27 @@ cat > "$SB/manifest.json" <<JSON
   "grid": { "tile_size": $T, "actor_cell": $CELL, "base_viewport": [${BW}, ${BH}] },
   "colors": ${colors_json},
   "layers": [
-    { "name": "ground",      "dir": "tiles", "tiles": ["grass_0","grass_1","grass_2","soil_tilled","soil_tilled_2","path_stone","floor_32x32"],
-      "note": "floor_32x32 is plank decking for the work patio, stamped only as a run that touches a structure, never on a bed or the lane" },
+    { "name": "ground",      "dir": "tiles", "tiles": ["grass_0","grass_1","grass_2","soil_tilled","soil_tilled_2","path_stone","floor_32x32","leaf_litter","leaf_litter_2"],
+      "note": "floor_32x32 is plank decking for the work patio, stamped only as a run that touches a structure, never on a bed or the lane; leaf_litter and leaf_litter_2 are the wood's floor, and the pair is picked by hash for the same reason the soil pair is (a single litter tile rules the fallen matter into lines)" },
     { "name": "water",       "dir": "tiles", "tiles": ["water_deep","water_deep_2","shore_water_n","shore_water_s","shore_water_e","shore_water_w","shore_water_ne","shore_water_nw","shore_water_se","shore_water_sw"],
       "shore_suffix": "which side of the tile the water is on",
      "variant_note": "water_deep and water_deep_2 are picked per cell by hash so the wave lines stop lining up into ruled rows",
       "note": "the 47-tile blob autotile set is still not authored; these eight edge/corner names close a rectangular pond by neighbour test, each carries a bank fringe on its land side" },
-    { "name": "walls",       "dir": "tiles", "tiles": ["fence_segment","fence_segment_v","fence_post","fence_post_v","hedge","stone_small","monolith_32x64"],
+    { "name": "walls",       "dir": "tiles", "tiles": ["fence_segment","fence_segment_v","fence_post","fence_post_v","hedge","stone_small","monolith_32x64","tree_dark_32x64","tree_bare_32x64"],
       "y_sort": true, "sort_y": "sprite bottom edge",
-      "note": "fence_segment carries horizontal rails (a run along the row), fence_segment_v vertical rails (a run down a column), fence_post/fence_post_v the heavy upright for a row run and a column run; every post tile carries its own rails, so the outline stays continuous through turns, gate jambs and posts" },
+      "note": "fence_segment carries horizontal rails (a run along the row), fence_segment_v vertical rails (a run down a column), fence_post/fence_post_v the heavy upright for a row run and a column run; every post tile carries its own rails, so the outline stays continuous through turns, gate jambs and posts. The wood's trees are authored on the 32 grid like monolith_32x64: 32x64 art with the trunk's foot on the base row, stamped from the row above, so a walker Y-sorts in front of a trunk. tree_dark is the mass of the stand, tree_bare the eldritch one (forked limbs, broken crown) - two kinds because a stand of one shape reads as a plantation" },
     { "name": "build_kit",   "dir": "props", "tiles": ["wall_straight","wall_corner_left","wall_corner_right","roof_ridge","roof_eave","roof_gable_left_32x64","roof_gable_right_32x64","sign_post","lantern_post_32x64","door_32x64","chimney_32x64","hearth_32x32","window_32x32","barrel_32x32"],
       "y_sort": true, "snap_to_grid": true,
       "note": "hearth_32x32 is the open fire on the patio: 32px so its base sits on the ground line, and the light anchor points at its firebox, not its middle. window_32x32 replaces a wall cell and carries the wall's planks behind the frame; its anchor is the glass centre. barrel_32x32 is a kept thing, stamped against a wall, never in open ground" },
     { "name": "crops",       "dir": "crops", "sets": ["wheat_6stage_192x48","tomato_6stage_192x48","gourd_6stage_192x48","moonlily_6stage_192x48","bone_stalk_6stage_192x48"],
       "frames": 6, "frame_px": [32, 48], "frame": "growth_stage 0..5",
-      "species_note": "phase=day grows and may be sown only while the sky is up, phase=night only after the grade comes in; yield=self means the plant's own head, otherwise the names come from this manifest's harvest layer items list. The day trio deliberately shares one 18s cadence so a beds capture still diffs to zero against the previous run; per-crop timings are a tuning pass. seed_colour is the palette colour that species' own ripe frame is filled with, and it is also the colour drawn at the mouth of that species' seed sack: the manifest check proves the name appears in both files. stock is how many seeds the store starts with, deliberately less than the number of planted cells, so the farm can run out and say so; reaping returns seeds to the store in the seed-collecting pass, not here.",
+      "species_note": "phase=day grows and may be sown only while the sky is up, phase=night only after the grade comes in; yield=self means the plant's own head, otherwise the names come from this manifest's harvest layer items list. The day trio deliberately shares one 18s cadence so a beds capture still diffs to zero against the previous run; per-crop timings are a tuning pass. seed_colour is the palette colour that species' own ripe frame is filled with, and it is also the colour drawn at the mouth of that species' seed sack: the manifest check proves the name appears in both files. stock is how many seeds the store starts with, deliberately less than the number of planted cells, so the farm can run out and say so; reaping returns seeds to the store in the seed-collecting pass, not here. wild=true means the species grows itself in the wood instead of being sown in a bed: GameWorld._author_wood lists those cells and CropField.plant_wild fills them at an established stage, so the wood is a standing crop the player gathers seed FROM, not a plot to plant. The two species marked wild are the night pair on purpose - the wood is where the wrong-looking things grow, and after dark they are awake, so the gather key works there at night and the panel refuses it in rust by day.",
       "species": [
-        { "id": "wheat",      "set": "wheat_6stage_192x48",  "phase": "day",   "stage_seconds": 18, "yield": ["self"], "seed_colour": "harvest_gold", "stock": 24 },
-        { "id": "tomato",     "set": "tomato_6stage_192x48", "phase": "day",   "stage_seconds": 18, "yield": ["self"], "seed_colour": "rust_red", "stock": 18 },
-        { "id": "gourd",      "set": "gourd_6stage_192x48",  "phase": "day",   "stage_seconds": 18, "yield": ["self"], "seed_colour": "timber_light", "stock": 12 },
-        { "id": "moonlily",   "set": "moonlily_6stage_192x48", "phase": "night", "stage_seconds": 14, "yield": ["tooth", "rune"], "seed_colour": "bio_teal", "stock": 8 },
-        { "id": "bone_stalk", "set": "bone_stalk_6stage_192x48", "phase": "night", "stage_seconds": 11, "yield": ["bone"], "seed_colour": "bone", "stock": 6 }
+        { "id": "wheat",      "set": "wheat_6stage_192x48",  "phase": "day",   "stage_seconds": 18, "yield": ["self"], "seed_colour": "harvest_gold", "stock": 24, "wild": false },
+        { "id": "tomato",     "set": "tomato_6stage_192x48", "phase": "day",   "stage_seconds": 18, "yield": ["self"], "seed_colour": "rust_red", "stock": 18, "wild": false },
+        { "id": "gourd",      "set": "gourd_6stage_192x48",  "phase": "day",   "stage_seconds": 18, "yield": ["self"], "seed_colour": "timber_light", "stock": 12, "wild": false },
+        { "id": "moonlily",   "set": "moonlily_6stage_192x48", "phase": "night", "stage_seconds": 14, "yield": ["tooth", "rune"], "seed_colour": "bio_teal", "stock": 8, "wild": true },
+        { "id": "bone_stalk", "set": "bone_stalk_6stage_192x48", "phase": "night", "stage_seconds": 11, "yield": ["bone"], "seed_colour": "bone", "stock": 6, "wild": true }
       ],
       "note": "rendered as pooled Sprite2D plants, not tilemap cells, so growth frames and Y-sort stay exact" },
     { "name": "harvest",     "dir": "crops", "sets": ["harvest_items_3x_96x32"],
@@ -1164,11 +1309,20 @@ def colours(sub, name, box=None):
     args = ["magick", path]
     if box:
         args += ["-crop", box, "+repage"]
-    args += ["-depth", "8", "-format", "%c", "histogram:info:-"]
+    # Transparent pixels print as `#00000000`, which the hex pattern reads as
+    # black and no tile in this project draws, and this build does not honour
+    # `histogram:ignore-transparent`. Flattening onto a colour the palette
+    # does not have and dropping that one value keeps the histogram about the
+    # pixels the renderer would actually paint.
+    args += ["-background", "#ff00ff", "-flatten", "-depth", "8",
+             "-format", "%c", "histogram:info:-"]
     out = subprocess.run(args, capture_output=True, text=True)
-    return set(re.findall(r"#([0-9A-Fa-f]{6})", out.stdout))
+    return {value for value in re.findall(r"#([0-9A-Fa-f]{6})", out.stdout)
+            if value.upper() != "FF00FF"}
 
-colours_by_name = {value.upper(): key for key, value in manifest["colors"].items()}
+# Palette hex values as the histogram prints them: `#` stripped, upper case, so
+# the wood's art can be compared with the palette pixel for pixel.
+colours_by_name = {value.upper().lstrip("#"): key for key, value in manifest["colors"].items()}
 crops_layer = None
 for layer in manifest["layers"]:
     if layer["name"] == "crops":
@@ -1187,6 +1341,15 @@ if not isinstance(seeds.get("pouch_cap"), int) or seeds["pouch_cap"] <= 0:
 for spec in species:
     if not isinstance(spec.get("stock"), int) or spec["stock"] < 0:
         bad.append("species has no usable stock count: %s" % spec["id"])
+wild_kinds = [spec["id"] for spec in species if spec.get("wild") is True]
+if len(wild_kinds) < 2:
+    # The wood is a place the player can DO something in, and that needs a
+    # standing crop of more than one kind: a single species stamped across a
+    # wood reads as a crop row, and `CropField.plant_wild` picks kinds from
+    # exactly this list, so a manifest that stops marking any species wild
+    # empties the wood rather than changing it.
+    bad.append("fewer than two species are marked wild: %s" % ",".join(wild_kinds))
+
 for spec in species:
     icon = "seed_%s_16x16" % spec["id"]
     if check(seeds["dir"], icon):
@@ -1226,6 +1389,59 @@ for name, key in (("panel", "px"), ("inv_panel", "inv_px"), ("hand_ring", "hand_
     declared_px(ui_cfg[name], ui_cfg[key])
 for plate_name in ui_cfg["hint_panels"].values():
     declared_px(plate_name, ui_cfg["hint_px"])
+
+# ---------- the wood's art is palette-exact, and it fills its cell ----------
+# A wood is the largest single mass on screen, so it is the one place where a
+# stray antialiased edge would put a colour on screen that nothing else in the
+# game draws. This check is scoped to the five tiles this pass authored: the
+# fence posts, the shore tiles, water_deep and the monolith were authored before
+# the rule, and several of those are off-palette today, so widening it here
+# would fail on work this pass did not do. Fixing those tiles is the honest
+# way to widen the rule.
+# A wall tile also has to fill its own cell: a hedge is stamped as a length of
+# boundary, and a tree canopy that stops short of the middle of its art reads
+# as a pole with a top on it. Rows 16..30 of the first row band are checked;
+# row 31 is exempt, because that is where the foot of a wall meets the ground.
+def empty_rows(sub, name):
+    path = os.path.join(root, sub, name + ".png")
+    blank = []
+    for y in range(16, 31):
+        out = subprocess.run(
+            ["magick", path, "-crop", "32x1+0+%d" % y, "+repage",
+             "-format", "%[mean]", "info:"], capture_output=True, text=True)
+        try:
+            # A fully transparent row has no opaque pixel to average, so there
+            # is no number above the threshold: "nothing drawn".
+            opaque = float(out.stdout.strip()) > 0.02
+        except ValueError:
+            opaque = False
+        if not opaque:
+            blank.append(y)
+    return blank
+
+
+for sub, name in (("tiles", "hedge"), ("tiles", "tree_dark_32x64"),
+                  ("tiles", "tree_bare_32x64")):
+    blank = empty_rows(sub, name)
+    if blank:
+        bad.append("%s draws nothing across rows %s of its cell"
+                   % (name, ",".join(str(y) for y in blank)))
+
+for sub, name in (("tiles", "leaf_litter"), ("tiles", "leaf_litter_2"),
+                  ("tiles", "tree_dark_32x64"), ("tiles", "tree_bare_32x64"),
+                  ("tiles", "hedge")):
+    palette_off = [c for c in colours(sub, name) if c.upper() not in colours_by_name]
+    if palette_off:
+        bad.append("wood art draws colours outside the palette: %s (%s)"
+                   % (name, ",".join(sorted(palette_off))))
+for name in ("leaf_litter", "leaf_litter_2"):
+    # A floor with one colour in it is a flat sheet, not leaf litter. The floor
+    # is now 6 colours at least: the grass base and its shadow patches plus the
+    # timber ramp's two lit tones, and one of the rust_red or leaf_fresh leaf
+    # marks. A generator bug that drops the `leaf_marks` pass leaves only the
+    # base, the shadow and the speckle in the tile, which is caught here.
+    if len(colours("tiles", name)) < 6:
+        bad.append("leaf litter has no leaf marks: %s" % name)
 
 if bad:
     print("\n".join(bad))

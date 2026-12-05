@@ -188,15 +188,24 @@ farm rules listed under "Farm rules the gate enforces" and returns the failures
 it found, which `main.gd` prints as `ERROR: farm self-test failed: …`. A
 screenshot cannot show a rule, so this is where rules live.
 
-Four counters on the `BENCH` line are expectations, not diagnostics — check them
+Counters on the `BENCH` line are expectations, not diagnostics — check them
 instead of assuming: `layer_cells=1584` counts only `world.layer("ground")`, so
-fence, building, prop and water changes must not move it; `plants=78` is every
-cell of the five planted beds (the fallow plot, `GameWorld.FALLOW_BEDS = 1`,
-holds none); `pouch=3 store=65` is the seed store after the start-of-run fill
-(68 authored seeds, three spent into the hand — `store` is `CropField.store_total()`
-and only moves through `take_seed`/`give_seed`, so a verb that invents or drops
-a seed shows up here). A change in any of them means the layout or the store
-rule changed.
+fence, building, prop and water changes must not move it (the wood's litter floor
+and the road replace ground cells, which is why it stayed put); `plants=95` is
+every cell of the five planted beds plus the wood's understory — 78 bed cells
+(the fallow plot, `GameWorld.FALLOW_BEDS = 1`, holds none) and 17 wild plants,
+which are exactly `world.forage_cells`; `pouch=3 store=65` is the seed store
+after the start-of-run fill (68 authored seeds, three spent into the hand — `store`
+is `CropField.store_total()` and only moves through `take_seed`/`give_seed`, so a
+verb that invents or drops a seed shows up here). `pool=8` is the light pool's
+size (seven fixed anchors plus one reserved slot for the lamp the actor carries)
+and `lights_lit=5` is how many of them fall in the benchmark camera at night;
+`dry`/`asleep` count the plants that are thirsty and that are asleep under that
+sky. `plants`, `pool`, `lights_lit` and `asleep` went up when the wood and its
+two mouth lamps landed, so a change in any of them means the layout, the stand or
+the store rule changed. `BENCH` is printed **before** `self_test()` runs, so these
+values describe the start of a run: the self-test's own gather (which adds one
+seed to `store_total`) never moves them.
 
 `--import` does not parse a tool script attached from code, so after editing
 one of those run `godot --path . --headless --check-only --script
@@ -217,6 +226,13 @@ bogus cross-file type errors.
 - `@export var NAME: int = 8` — Java-style `@export int NAME = 8` is a parse error.
 - A `ViewportTexture` must be created lazily (first use), not in `_ready()`: doing
   it in `_ready()` fails with error 32, "group pending removal from the group graph".
+- GDScript does **not scope a `for` variable to its loop**: rename the variable
+  in one `for` header and a later statement that still reads the old name compiles
+  and silently binds to an *earlier* loop's leftover value. Hit here while adding
+  the gather pose: `stand_cell = cell` after a renamed loop reasoned about a plant
+  that was not there (`stage_of(-1) = -1`, no error). When a value has to outlive
+  the loop that found it, give it its own name declared before the loops
+  (`var stand_cell := Vector2i.ZERO`), which also makes the intent reviewable.
 
 ## Art generator traps (`tools/gen_style_bible.sh`)
 
@@ -324,6 +340,22 @@ layer. Nothing in `src/` names a species, a sheet, or a frame count.
   day crops yield their own head, laid on its side (`rotation = PI * 0.5`) as a
   pooled drop sprite that fades over `DROP_SECONDS` (2.5 s) instead of blinking
   off. `CropField.has_item()` proves a yielded name has art behind it.
+- **Wildness is manifest data**, not a cell list: every species carries
+  `wild: true/false`, and the two marked wild are the night pair.
+  `GameWorld._author_wood` lists the cells they grow in (`world.forage_cells`),
+  `main.gd` fills them through `CropField.plant_wild` at an established stage,
+  and `world.grows_wild(cell)` is what the wood's ground reads as. The gate
+  asserts `forage_cells ⊆ grows_wild()` and that a bed cell is not, so neither
+  list can drift from the other, and nothing in `src/` names a wood species.
+- **Gathering is not reaping.** `KEY_GATHER` (`G`) takes a seed *from* a
+  standing wild plant: `CropField.gather()` leaves it rooted, drops it to
+  `frames - 2` (`_dropped_stage`) and leaves it thirsty, and spends exactly
+  one seed through `give_seed()`. It is gated by `ripe()` **and** `awake()`,
+  so the wood is worked after dark and the panel refuses the key in rust by
+  day. A bed crop refuses it outright — a crop the player sowed is reaped, and
+  two words for one verb read as two rules. Asserted both ways: a gather the
+  sky refused costs nothing and changes nothing; a gather it allowed moves
+  `store_total()` by exactly +1 and leaves the plant at `frames - 2`.
 - The flask holds `FLASK_CAP` (3) charges and every watering costs one; standing
   **in** a water tile refills it free (`_fill_flask` reads
   `world.tile_at("water", actor.cell())`) — water is a place you walk to.
@@ -343,8 +375,10 @@ layer. Nothing in `src/` names a species, a sheet, or a frame count.
 - Verbs act along the facing ray: the first plant within `REACH` (3) steps, else
   the first empty tilled cell, and `_is_soil()` reads that back from the ground
   layer instead of copying the bed layout. One press per action (key-edge
-  detection); `J/K/L/;` are sow/water/reap/uproot and the number keys pick the
-  seed in hand.
+  detection); `J/K/L/;G` are sow/water/reap/uproot/gather and the number keys
+  pick the seed in hand. The five verb keys live in one `_keys` table that
+  both the press handler and the panel's glyph read from, so a prompt naming
+  `J` cannot name a key this build would not accept.
 - The aim cursor asks in the palette: `harvest_gold` brackets where a verb would
   work under this sky, `rust_red` where the sky refuses. Verified by comparing
   the aimed cell's colour histogram at `--phase 0.1` with `--phase 0.9`: the
@@ -364,12 +398,13 @@ submission only.
 
 ## Deliberately deferred
 
-- **Seed collecting**: reaping does not yet put the harvested plant's seed back
-  into the store. `CropField.give_seed()` is the hook that pass will call, and
-  it is asserted on its own (the store moves by exactly one) so the future
-  pass has an invariant to fit rather than a rule to write. Until it lands,
-  the store only ever shrinks, and `out of seeds` is a state the player has
-  to answer by walking to the bed's sign and picking a different seed.
+- **Seed collecting from the beds**: reaping a crop the player sowed does not yet
+  put that plant's seed back into the store. Gathering in the wood **does** —
+  `CropField.give_seed()` already has a caller there and the gate asserts the
+  store moves by exactly one, so the bed pass extends a rule instead of writing
+  one. Until it lands the beds only ever spend, `out of seeds` is a state the
+  player answers by walking the road to the wood and gathering, and the store
+  only ever grows from the wild half of the farm.
 - **Palette-LUT day/night shader**: a per-pixel nearest-of-32 search over
   960x540 does not obviously fit the frame budget. Left as a measurement, not
   implemented. Measure before adopting; `CanvasModulate` is the current path.
@@ -378,16 +413,20 @@ submission only.
   directional walk rows are drawn now (`characters[0].rows` + `frame_px` in the
   manifest drive the loader, and the figure is palette-exact in a capture), but
   that drawing is generator output, not hand art. Every part the manifest now declares is
-  stamped: 24 tiles and all 14 kit parts, including the patio's `floor_32x32`,
-  `hearth_32x32`, the facade's two `window_32x32` cells and `barrel_32x32`;
+  stamped: 28 tiles and all 14 kit parts, including the patio's `floor_32x32`,
+  `hearth_32x32`, the facade's two `window_32x32` cells, `barrel_32x32`, and
+  the wood's `leaf_litter`/`leaf_litter_2` floor and `tree_dark_32x64`/`tree_bare_32x64`
+  kinds — the litter and tree families are picked by `_names_starting_with`, so
+  a declared name cannot go unread, which is how "declared but unused" is
+  made impossible rather than policed.
   growing the kit means drawing the part and stamping it, not adding a
   declaration that nothing reads. A grid-exact bitmap font for the
   readout is still open (~2.3k antialiased blend pixels remain). The gate posts
   already carry
   `lantern_post_32x64` art with their light anchored in the glass; `sign_post`
-  is a bed sign and carries no light. Sowing, watering, harvesting and clearing
-  beds are implemented and asserted by the gate; the plant, item and cursor art
-  is still generator output.
+  is a bed sign and carries no light. Sowing, watering, harvesting, clearing
+  beds and gathering wild seed are implemented and asserted by the gate; the
+  plant, item, tree, litter and cursor art is still generator output.
 
 ## Layout rules the render now satisfies (probed in a capture — keep them)
 
@@ -404,6 +443,73 @@ submission only.
   the column shows stone through row 30 and grass from row 31).
 - Side runs get a `fence_post_v` every fifth row: two rails with only corner
   posts read as a wire strung across the paddock.
+- The west gate is one cell at `WEST_GATE` on the **road's own row** (`YARD_ROW`
+  = 17 — the same row the cottage door and the patio already share), with a
+  `fence_post_v` jamb above and below it. An opening on a side with no path is
+  a gate left open for no reason, and this is the only way into the wood, so
+  it gets the same jamb-and-lantern treatment the south gate gets. Measured at
+  `--place 10,17 --facing left`: the vertical rail run stops at row 16 and
+  resumes at row 18, and the cobbles run through the gap.
+- The road to it reuses the **lane's own `path_stone`**, asked one way through
+  `_is_road(x, y)` and listed as `world.road_cells`: x `ROAD_END`(2)..`GATE_X`
+  on row 17 plus the lane column. A second stone tile for a second route reads
+  as two roads; one cobbled line from the door, west through the gate and into
+  the trees is the route, and it is what the user's "where is the door?" asks
+  for. Every declared cell is `path_stone` and flood-reachable from its own
+  ends — the gate asserts both, because a path that only *looks* walkable
+  in a still is not.
+- The wood is `WOOD := Rect2i(1, 2, 13, 16)` and its floor is a **ground
+  tile** — `leaf_litter`, `leaf_litter_2`, phase picked by `_hash(x, y) %
+  litter.size()` — stamped over the whole rect *including the row the road
+  runs on*, with `_is_road` asked first. Litter that stopped a row short of
+  the cobbles left a band of grass between the path and the trees, and a
+  player on the road was standing in the paddock while looking into the wood
+  (the pair follows the soil-pair rule: same speckle rhythm, differ only by
+  short erased spans, or the ground rules itself into lines).
+- What stands in the wood is decided **before anything is stamped**: `_author_wood`
+  builds the `tree` list first (edge trunks every other row on both edges,
+  back-row trunks at x 3,6,9,12 with one at `x + 1` on `near`, plus a hardcoded
+  `grove` of five), then the hedges, then the understory, because a trunk in
+  the middle of a forage row reads as a tree growing out of a garden and a
+  plant one row in front of a trunk is invisible behind its canopy. Trunks
+  inside the forage bounds block `open()` and there are ≥ 4 of them — asserted.
+- The only hedges left in this build are the wood's **back row** and the stand
+  around the monolith: a hedge that fills its cell is a wall only where the
+  wood has an edge, and the row that used to run across `(2,4)..(14,4)` is
+  the wood's floor now (a hedge with nothing behind it is a bush).
+- The understory lattice is thinned by `_hash(x, y) % 4 == 0` and jittered by
+  two more hash reads, skipped where a trunk stands one row south, and counted
+  up **from the near edge** (`for y in range(near - 1, back - 1, -3)`) so the
+  wood offers something the moment the player steps off the cobbles — an
+  understory that starts halfway back is a plot to hunt for, which is the same
+  complaint as a door that is hard to find. 17 plants: `plants=95` is the 78
+  bed cells plus exactly `world.forage_cells`.
+- The mouth lamps are two `lantern_post_32x64` at `FARMSTEAD.position.x - 1`,
+  flanking the gate on the wood side, and **the south one stands a row further
+  out than the north one** (`YARD_ROW - 1` and `YARD_ROW + 2`, not ±1): a
+  64px post draws the row above its base, so based at `YARD_ROW + 1` it would
+  stand in the cobbles and put its body over the road. Measured before the
+  offset, `open(15,17)` was false and (15,16)/(15,18) were solid too, so
+  column 15 could not be crossed at all. This is a model limit worth knowing:
+  a cell is solid for the **whole bounding rect** of tall art, so a lamp
+  flanking a one-cell gap cannot be placed symmetrically.
+- The door is legible **after dark** because of those two lamps: their anchors
+  are (496,500) and (496,596) — `Grid.feet_px(post) + (0,-44)`, the glass, not
+  the middle of the prop. Measured at the same `--at`, day and night, at
+  `--place 10,17 --facing left`: the gate cell (16,17) falls from mean 68.8
+  by day to 45.3 at night (**ratio 0.66**) while the wood's own road at (12,17)
+  and the far field fall to 22.5/22.8 (**0.33**). By day all three measure
+  the same 68.8, which is what makes the ratio mean "lit" rather than "bright
+  tile". A door you can only find by daylight is not a door.
+- The wood's floor is proven tile-by-tile, not by eye: cell crops at
+  `32x32+$((1152+cx*32))+$((536+cy*32))` (offsets from that run's own
+  `capture:` line) compare `AE=0` against the art at (10,17) and (3,17)
+  `path_stone`, (10,12) `leaf_litter`, (2,16) `leaf_litter_2` and (1,17)
+  `leaf_litter`. The last one is on the road's row but west of `ROAD_END`,
+  which is what "the litter covers the rect, the road is asked first" looks
+  like. The litter reads darker than the paddock lawn in the same frame —
+  that contrast, not a sign, is what says the ground under the trees is a
+  different place.
 - The pond closes with the eight `shore_water_*` names by neighbour test
   (`_shore_tile`): water through the pond's last row, shore tile starting on the
   row below it. The 47-tile blob autotile set is still not authored.
@@ -478,7 +584,7 @@ submission only.
   that uses `lit_plank`, the one palette colour nothing else drew.
 - The light pool's size is `min(MAX_LIGHTS, anchors + 1)`: one slot is reserved
   for the lamp the actor carries (`DayNight.follow(actor)`), so the pool is
-  `pool=6` now that there are five fixed anchors. That slot re-reads
+  `pool=8` now that there are seven fixed anchors. That slot re-reads
   `_mover.position + _mover.lamp_glass()` every frame and is culled by the same
   test as everything else - one pool slot, no allocation, and the offset comes
   from the actor because which hand holds the glass follows the drawn row.
@@ -487,7 +593,7 @@ submission only.
   enabled light lifts every pixel in its radius by ~5% even at `--phase 0.1`,
   which turned a whole capture into blends and made per-cell counts disagree with
   the art for reasons that had nothing to do with the art (measured: `ink` came
-  back `#0e1013` and `lantern_amber` `#ffc360`). `lights_lit=4` in BENCH is the
+  back `#0e1013` and `lantern_amber` `#ffc360`). `lights_lit=5` in BENCH is the
   benchmark camera at night; a day capture's `lights_lit` is 0 by construction.
 - A worker's 96px cell spans rows `cell.y - 3 .. cell.y`, so an actor standing
   on row 17 covers the wall rows 14..16. Per-cell colour counts on a wall row
@@ -638,13 +744,23 @@ submission only.
   for `J`; y 34..46), and the prompt's first ink pixel is at panel-local x=56 —
   clear of the well — every time. If a prompt line grows past 173px, resize the
   plates in the generator (`-size`) and the manifest (`px`) together.
-- Three poses are worth re-shooting whenever the affordance changes, because each
+- Four poses are worth re-shooting whenever the affordance changes, because each
   one puts a *different* verb under the cursor: `--place 33,25 --facing up --phase
   0.1` stands in the **fallow plot** (`BED_RECTS[5]` is x 33..38, y 23..25, so
   row 25 is its last row and facing up walks the ray onto empty tilled cells) and
   the panel says `J` + `sow that bed` in gold; `--place 26,21 --facing up --phase
   0.1` points at a plant that is neither ripe nor thirsty and says `;` + `clear it`
-  in gold; the same place at `--phase 0.9` says `K` + `waits for day` in rust.
+  in gold; the same place at `--phase 0.9` says `K` + `waits for the light` in rust;
+  `--place 6,17 --facing up --phase 0.9` stands **on the cobbles outside the wood**
+  with a wild plant under the cursor and says `G` + `gather its seed` in gold —
+  measured 628 `#E9C155` ring px and 0 rust, prompt ink x 57..146, the glyph's ink
+  x 25..31 inside the well. At `--phase 0.1` that same pose is refused in rust
+  (628 `#C14E46`, 0 gold): the wood's crops are the night pair, so the wood is
+  worked after dark. The `waits for …` line is the longest prompt in the game now
+  (ink to x=164, still clear of the 173px limit) because it names the sky in the
+  same words the sowing refusal uses — the panel (`_hint_word`) and the refusal
+  (the `_do_sow` message) both call `FarmWork._wants_sky`, and a second wording
+  of one rule reads as two rules.
   A test or screenshot that stands somewhere else is testing a different verb —
   this is also why `self_test()` walks one column along before it checks an
   empty-pouch state: the cell it just sowed is now a plant, so the pose has to
