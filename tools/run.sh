@@ -5,14 +5,24 @@
 #   tools/run.sh --bench 90                            # headless self-check
 #   tools/run.sh --play --capture /abs/day.png --at 90 # real render of frame 90
 #   tools/run.sh --play --capture /abs/day.png --at 90 --fullscreen
-#     ... --place 36,27 --facing up                      # stands the player anywhere
-#     and points them at something: a headless run has no keyboard, so a capture
-#     meant to show the aim cursor has to say where the player stands.
+#     ... --map wood --place 2,9 --facing left --walk door   # which area, where
+#     in it, which way it looks, and whether it is mid-crossing: a headless run
+#     has no keyboard, so a capture meant to show the aim cursor, or a border
+#     crossing, has to say so. `--place` is asserted against the area's own
+#     screen (`place= is off the wood screen` is a farmstead coordinate), and
+#     `--walk door` holds the direction that area's portal data says its door
+#     opens, then lets go once the far side is the world.
 #     `--fullscreen` asks for the whole display instead of the 960x540 base window:
 #     this box's compositor shrinks a 960x540 request to 456x494 (below the base,
 #     which the capture tool refuses), while fullscreen comes back 3840x2160 with
-#     the 1536x1088 world at scale 1.000, centred - exact integer pixels, so a
-#     crop is a whole number of world pixels and `magick compare -metric AE` is exact.
+#     one area's 960x544 screen at scale 1.000, centred - exact integer pixels,
+#     so a crop is a whole number of world pixels and `magick compare -metric AE`
+#     is exact.
+#   tools/run.sh --bench 40 --probe        # also prints one PROBE-MAP line per
+#     area: where that area's door, gate, boundary column, far edge, road ends
+#     and lamp count lie, and how many beds, fallow cells and wild plants it
+#     authored. Any question about where a place's door is gets answered by
+#     running this line, not by reading a map's constants or counting a picture.
 #
 # What this build (Godot 4.7.2, no GPU, no X server on this box) can and cannot
 # do, established by running it:
@@ -38,8 +48,11 @@ CAPTURE=""
 AT=""
 STEM=""
 PHASE=""
+MAP=""
 PLACE=""
 FACING=""
+WALK=""
+PROBE=0
 FULLSCREEN=0
 PLAY=0
 
@@ -51,10 +64,13 @@ while [[ $# -gt 0 ]]; do
 		--at) AT="$2"; shift 2 ;;
 		--stem) STEM="$2"; shift 2 ;;
 		--phase) PHASE="$2"; shift 2 ;;
+		--map) MAP="$2"; shift 2 ;;
 		--place) PLACE="$2"; shift 2 ;;
 		--facing) FACING="$2"; shift 2 ;;
+		--walk) WALK="$2"; shift 2 ;;
+		--probe) PROBE=1; shift ;;
 		--fullscreen) FULLSCREEN=1; shift ;;
-		-h | --help) sed -n '2,34p' "$0"; exit 0 ;;
+		-h | --help) sed -n '2,38p' "$0"; exit 0 ;;
 		*) echo "unknown option: $1" >&2; exit 2 ;;
 	esac
 done
@@ -81,11 +97,21 @@ fi
 if [[ -n "$PHASE" ]]; then
 	USER_ARGS+=("phase=$PHASE")
 fi
+if [[ -n "$MAP" ]]; then
+	USER_ARGS+=("map=$MAP")
+fi
 if [[ -n "$PLACE" ]]; then
 	USER_ARGS+=("place=$PLACE")
 fi
 if [[ -n "$FACING" ]]; then
 	USER_ARGS+=("facing=$FACING")
+fi
+if [[ -n "$WALK" ]]; then
+	USER_ARGS+=("walk=$WALK")
+fi
+if [[ "$PROBE" == 1 ]]; then
+	# Only ever a headless run: the probe reads what a map authored, not pixels.
+	USER_ARGS+=("probe=1")
 fi
 
 if [[ "$PLAY" == 1 ]]; then

@@ -417,6 +417,38 @@ magick -size "${T}x${T}" xc:none \
   -fill "$(get timber_light)" -draw "rectangle 12,6 12,31" \
   "$SB/tiles/fence_post_v.png"
 
+# The same boundary seen from the far side. A map is one fixed screen now, so
+# neither area ever draws the other's face: the wood has to be able to draw
+# this wall on its own, and a boundary that is only declared in one place
+# cannot be seen from both. These are NOT copies of the tiles above — the
+# outside face carries a heavier timber (wider uprights, their shadow side
+# turned out) because that is what a fence reads as when you meet it coming
+# out of the trees: the paddock's own fence is a line you walk along, the
+# wood's is an edge you stop at. Both stay transparent so each side's ground
+# shows through below the rails, and both carry their own rails, for the same
+# reason the inside pair do: a gap in the run is not a fence.
+magick -size "${T}x${T}" xc:none \
+  -fill "$(get worked_wood)" -draw "rectangle 9,0 13,31 rectangle 18,0 22,31" \
+  -fill "$(get timber_shadow)" -draw "rectangle 14,0 15,31 rectangle 23,0 23,31" \
+  -fill "$(get timber_light)" -draw "rectangle 9,0 9,31 rectangle 18,0 18,31" \
+  -fill "$(get timber_dark)" -draw "rectangle 15,0 15,31" \
+  "$SB/tiles/fence_outside_v.png"
+
+# The far side's upright, for the same reason the near side has one: a
+# boundary with only two corner posts reads as wire, and the gate's jambs are
+# seen from the wood as often as from the paddock.
+magick -size "${T}x${T}" xc:none \
+  -fill "$(get worked_wood)" -draw "rectangle 9,0 13,31 rectangle 18,0 22,31" \
+  -fill "$(get timber_shadow)" -draw "rectangle 14,0 15,31 rectangle 23,0 23,31" \
+  -fill "$(get timber_light)" -draw "rectangle 9,0 9,31 rectangle 18,0 18,31" \
+  -fill "$(get timber_dark)" -draw "rectangle 15,0 15,31" \
+  -fill "$(get timber_shadow)" -draw "rectangle 8,4 24,31" \
+  -fill "$(get timber_dark)" -draw "rectangle 9,4 23,31" \
+  -fill "$(get timber_mid)" -draw "rectangle 10,5 21,31" \
+  -fill "$(get timber_light)" -draw "rectangle 9,3 23,4" \
+  -fill "$(get timber_light)" -draw "rectangle 10,6 10,31" \
+  "$SB/tiles/fence_outside_post_v.png"
+
 # A hedge is a length of leafy wall, and GameWorld stamps it in lines, so the
 # mass has to fill the cell edge to edge with a top that reads as boughs. The
 # first pass stepped eight 7px columns across the tile, and in a run that came
@@ -1022,19 +1054,24 @@ montage_geom() { # $1 out-prefix, $2 columns, rest = inputs
   mv "$out" "${prefix}_${wh}.png"
 }
 
-# 7 columns: the sheet lists exactly the tiles the manifest declares, and a
+# 6 columns: the sheet lists exactly the tiles the manifest declares, and a
 # multiple of the column count means the contact sheet has no ragged last row
-# (28 parts = 4 review rows). The 64px deck and the tall art sit in 64px cells
-# with their baselines on the same line as everything else, which is how the
-# wood's trees get reviewed next to the monolith they share a grid with.
-montage_geom "$SB/tiles/tiles_sheet" 7 \
+# (30 parts = 5 review rows). The count moves with the list on purpose: a
+# ragged row is where a reviewer stops being able to compare the baselines of
+# the tall parts against each other. The 64px deck and the tall art sit in
+# 64px cells with their baselines on the same line as everything else, which
+# is how the wood's trees get reviewed next to the monolith they share a
+# grid with, and the two fence faces sit beside each other so "is the far
+# side just a copy?" is a question the sheet can be asked to answer.
+montage_geom "$SB/tiles/tiles_sheet" 6 \
     "$SB/tiles/grass_0.png" "$SB/tiles/grass_1.png" "$SB/tiles/grass_2.png" "$SB/tiles/soil_tilled.png" \
     "$SB/tiles/soil_tilled_2.png" "$SB/tiles/path_stone.png" "$SB/tiles/water_deep.png" \
     "$SB/tiles/water_deep_2.png" "$SB/tiles/shore_water_n.png" "$SB/tiles/shore_water_s.png" "$SB/tiles/shore_water_e.png" \
     "$SB/tiles/shore_water_w.png" "$SB/tiles/shore_water_ne.png" "$SB/tiles/shore_water_nw.png" \
     "$SB/tiles/shore_water_se.png" "$SB/tiles/shore_water_sw.png" \
     "$SB/tiles/fence_segment.png" "$SB/tiles/fence_segment_v.png" "$SB/tiles/fence_post.png" \
-    "$SB/tiles/fence_post_v.png" "$SB/tiles/hedge.png" "$SB/tiles/stone_small.png" "$SB/tiles/monolith_32x64.png" \
+    "$SB/tiles/fence_post_v.png" "$SB/tiles/fence_outside_v.png" "$SB/tiles/fence_outside_post_v.png" \
+    "$SB/tiles/hedge.png" "$SB/tiles/stone_small.png" "$SB/tiles/monolith_32x64.png" \
     "$SB/tiles/floor_32x32.png" "$SB/tiles/leaf_litter.png" "$SB/tiles/leaf_litter_2.png" \
     "$SB/tiles/tree_dark_32x64.png" "$SB/tiles/tree_bare_32x64.png"
 # 7 columns: the sheet lists exactly the parts the manifest declares, and a
@@ -1186,21 +1223,21 @@ cat > "$SB/manifest.json" <<JSON
       "shore_suffix": "which side of the tile the water is on",
      "variant_note": "water_deep and water_deep_2 are picked per cell by hash so the wave lines stop lining up into ruled rows",
       "note": "the 47-tile blob autotile set is still not authored; these eight edge/corner names close a rectangular pond by neighbour test, each carries a bank fringe on its land side" },
-    { "name": "walls",       "dir": "tiles", "tiles": ["fence_segment","fence_segment_v","fence_post","fence_post_v","hedge","stone_small","monolith_32x64","tree_dark_32x64","tree_bare_32x64"],
+    { "name": "walls",       "dir": "tiles", "tiles": ["fence_segment","fence_segment_v","fence_post","fence_post_v","fence_outside_v","fence_outside_post_v","hedge","stone_small","monolith_32x64","tree_dark_32x64","tree_bare_32x64"],
       "y_sort": true, "sort_y": "sprite bottom edge",
-      "note": "fence_segment carries horizontal rails (a run along the row), fence_segment_v vertical rails (a run down a column), fence_post/fence_post_v the heavy upright for a row run and a column run; every post tile carries its own rails, so the outline stays continuous through turns, gate jambs and posts. The wood's trees are authored on the 32 grid like monolith_32x64: 32x64 art with the trunk's foot on the base row, stamped from the row above, so a walker Y-sorts in front of a trunk. tree_dark is the mass of the stand, tree_bare the eldritch one (forked limbs, broken crown) - two kinds because a stand of one shape reads as a plantation" },
+      "note": "fence_segment carries horizontal rails (a run along the row), fence_segment_v vertical rails (a run down a column), fence_post/fence_post_v the heavy upright for a row run and a column run; every post tile carries its own rails, so the outline stays continuous through turns, gate jambs and posts. fence_outside_v/fence_outside_post_v are the same boundary seen from the far side, with a heavier timber and its shadow side turned out: each map draws only its own screen, so the wood cannot borrow the paddock's face, and a boundary that exists in one artwork only is a wall one of the two places has to imagine. The wood's trees are authored on the 32 grid like monolith_32x64: 32x64 art with the trunk's foot on the base row, stamped from the row above, so a walker Y-sorts in front of a trunk. tree_dark is the mass of the stand, tree_bare the eldritch one (forked limbs, broken crown) - two kinds because a stand of one shape reads as a plantation" },
     { "name": "build_kit",   "dir": "props", "tiles": ["wall_straight","wall_corner_left","wall_corner_right","roof_ridge","roof_eave","roof_gable_left_32x64","roof_gable_right_32x64","sign_post","lantern_post_32x64","door_32x64","chimney_32x64","hearth_32x32","window_32x32","barrel_32x32"],
       "y_sort": true, "snap_to_grid": true,
       "note": "hearth_32x32 is the open fire on the patio: 32px so its base sits on the ground line, and the light anchor points at its firebox, not its middle. window_32x32 replaces a wall cell and carries the wall's planks behind the frame; its anchor is the glass centre. barrel_32x32 is a kept thing, stamped against a wall, never in open ground" },
     { "name": "crops",       "dir": "crops", "sets": ["wheat_6stage_192x48","tomato_6stage_192x48","gourd_6stage_192x48","moonlily_6stage_192x48","bone_stalk_6stage_192x48"],
       "frames": 6, "frame_px": [32, 48], "frame": "growth_stage 0..5",
-      "species_note": "phase=day grows and may be sown only while the sky is up, phase=night only after the grade comes in; yield=self means the plant's own head, otherwise the names come from this manifest's harvest layer items list. The day trio deliberately shares one 18s cadence so a beds capture still diffs to zero against the previous run; per-crop timings are a tuning pass. seed_colour is the palette colour that species' own ripe frame is filled with, and it is also the colour drawn at the mouth of that species' seed sack: the manifest check proves the name appears in both files. stock is how many seeds the store starts with, deliberately less than the number of planted cells, so the farm can run out and say so; reaping returns seeds to the store in the seed-collecting pass, not here. wild=true means the species grows itself in the wood instead of being sown in a bed: GameWorld._author_wood lists those cells and CropField.plant_wild fills them at an established stage, so the wood is a standing crop the player gathers seed FROM, not a plot to plant. The two species marked wild are the night pair on purpose - the wood is where the wrong-looking things grow, and after dark they are awake, so the gather key works there at night and the panel refuses it in rust by day.",
+      "species_note": "phase=day grows and may be sown only while the sky is up, phase=night only after the grade comes in; yield=self means the plant's own head, otherwise the names come from this manifest's harvest layer items list. The day trio deliberately shares one 18s cadence so a beds capture still diffs to zero against the previous run; per-crop timings are a tuning pass. seed_colour is the palette colour that species' own ripe frame is filled with, and it is also the colour drawn at the mouth of that species' seed sack: the manifest check proves the name appears in both files. stock is how many seeds the store starts with; the per-species totals are deliberately below the number of cells the paddock's two planted beds hold, so the farm runs out and says so, and reaping a crop does not put that plant's seed back: gathering in the wood is the only thing that moves the store up, which, now that each area is its own screen, means walking through the boundary to ask the other ground for it. wild=true means the species grows itself in the wood instead of being sown in a bed: WoodMap._author_stands lists those cells and CropField.plant_wild fills them at an established stage, so the wood is a standing crop the player gathers seed FROM, not a plot to plant. The two species marked wild are the night pair on purpose - the wood is where the wrong-looking things grow, and after dark they are awake, so the gather key works there at night and the panel refuses it in rust by day.",
       "species": [
-        { "id": "wheat",      "set": "wheat_6stage_192x48",  "phase": "day",   "stage_seconds": 18, "yield": ["self"], "seed_colour": "harvest_gold", "stock": 24, "wild": false },
-        { "id": "tomato",     "set": "tomato_6stage_192x48", "phase": "day",   "stage_seconds": 18, "yield": ["self"], "seed_colour": "rust_red", "stock": 18, "wild": false },
-        { "id": "gourd",      "set": "gourd_6stage_192x48",  "phase": "day",   "stage_seconds": 18, "yield": ["self"], "seed_colour": "timber_light", "stock": 12, "wild": false },
-        { "id": "moonlily",   "set": "moonlily_6stage_192x48", "phase": "night", "stage_seconds": 14, "yield": ["tooth", "rune"], "seed_colour": "bio_teal", "stock": 8, "wild": true },
-        { "id": "bone_stalk", "set": "bone_stalk_6stage_192x48", "phase": "night", "stage_seconds": 11, "yield": ["bone"], "seed_colour": "bone", "stock": 6, "wild": true }
+        { "id": "wheat",      "set": "wheat_6stage_192x48",  "phase": "day",   "stage_seconds": 18, "yield": ["self"], "seed_colour": "harvest_gold", "stock": 11, "wild": false },
+        { "id": "tomato",     "set": "tomato_6stage_192x48", "phase": "day",   "stage_seconds": 18, "yield": ["self"], "seed_colour": "rust_red", "stock": 8, "wild": false },
+        { "id": "gourd",      "set": "gourd_6stage_192x48",  "phase": "day",   "stage_seconds": 18, "yield": ["self"], "seed_colour": "timber_light", "stock": 5, "wild": false },
+        { "id": "moonlily",   "set": "moonlily_6stage_192x48", "phase": "night", "stage_seconds": 14, "yield": ["tooth", "rune"], "seed_colour": "bio_teal", "stock": 5, "wild": true },
+        { "id": "bone_stalk", "set": "bone_stalk_6stage_192x48", "phase": "night", "stage_seconds": 11, "yield": ["bone"], "seed_colour": "bone", "stock": 4, "wild": true }
       ],
       "note": "rendered as pooled Sprite2D plants, not tilemap cells, so growth frames and Y-sort stay exact" },
     { "name": "harvest",     "dir": "crops", "sets": ["harvest_items_3x_96x32"],

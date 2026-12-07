@@ -12,6 +12,13 @@ var hud: HUD
 var hud_layer: CanvasLayer
 var farm_ui: FarmUI
 
+# `walk=door` on the run line: the area the run was standing in when it was
+# asked to leave. Held rather than looked up, because the question it answers
+# is "has the crossing this run asked for happened" - once the world is not
+# that area, the held key has done its job and lets go, so the frame after
+# the swap is a player standing in a doorway rather than one still walking.
+var _crossing_from: MapArea = null
+
 var _bench_frames := 0
 var _bench_limit := 0
 var _bench_started_msec := 0
@@ -32,6 +39,13 @@ func _ready() -> void:
 	world = GameWorld.new()
 	add_child(world)
 	world.build(kit)
+	# `map=<id>` stands a review run in another area without walking it out.
+	# Nothing else about startup changes: the camera, the pouch and the readout
+	# all read `world.current`, so a run that begins on ground that does not
+	# sow still does not begin holding a seed it has no key for.
+	var start_map := _arg_value("map")
+	if not start_map.is_empty():
+		world.start_in(start_map)
 
 	# One Y-sorted container for everything with feet, drawn above the tile layers.
 	# Only this node has y_sort_enabled; sorting the whole scene is what makes
@@ -45,7 +59,7 @@ func _ready() -> void:
 	# is answered from `darkness`, so the field has to be able to see it.
 	cycle = DayNight.new()
 	add_child(cycle)
-	cycle.build(kit, world.light_anchors, world.layer("water"))
+	cycle.build(kit, world.light_pool_size())
 	# Art review needs to see the same frame at day and at night without waiting
 	# through a 150 s cycle.
 	if not _arg_value("phase").is_empty():
@@ -54,11 +68,18 @@ func _ready() -> void:
 	field = CropField.new()
 	field.name = "Crops"
 	stage.add_child(field)
-	field.build(kit, world.beds, cycle)
-	# The wood's stand, after the beds and before the player: the two are different
-	# kinds of planting (see CropField.plant_wild) and the order is not, but saying
-	# it here is what keeps "what is planted" one idea in one place.
-	field.plant_wild(world.forage_cells)
+	# The stand knows which place it is in before a single seed is in the
+	# ground, so every record written by a bed or a wild cell can name its
+	# own map. `all_beds` tags each bed rectangle with the area that drew it.
+	field.bind_map(world.current.id)
+	field.build(kit, world.all_beds(), cycle)
+	# Every area's wild cells are planted, not only the current one's: the
+	# wood's stand has to be standing when the player walks out of the
+	# paddock, and hiding it while they are away is what `bind_map` does.
+	for area_value in world.maps:
+		var area: MapArea = area_value
+		field.plant_wild(area.forage_cells, area.id)
+	field.bind_map(world.current.id)
 
 	actor = Actor.new()
 	actor.name = "Player"
@@ -71,22 +92,47 @@ func _ready() -> void:
 	if not place.is_empty():
 		var parts: PackedStringArray = place.split(",")
 		assert(parts.size() == 2, "place= expects x,y")
-		actor.position = Grid.feet_px(Vector2i(int(parts[0]), int(parts[1])))
+		var cell := Vector2i(int(parts[0]), int(parts[1]))
+		# `place=` is the cell in the area the run is standing in, which is
+		# `map=`'s when both are given. A cell off that screen is a typo for
+		# the other area's coordinates, and saying so is cheaper than a
+		# capture of an empty field.
+		assert(Grid.in_map(cell), "place= is off the %s screen" % world.current.id)
+		actor.position = Grid.feet_px(cell)
 	var facing := _arg_value("facing")
 	if not facing.is_empty():
 		# Turns the figure as well as the aim: a capture that asks for `up` has
 		# to draw the up row, or the directional art cannot be reviewed.
 		actor.turn_to(facing)
+	var walk := _arg_value("walk")
+	if not walk.is_empty():
+		# `walk=door` asks the run to walk out of the door the area it stands
+		# in declares, in the direction that area's portal data says it opens:
+		# the same opening the game's own walking uses, and held through the
+		# actor's input path rather than around it. A still never presses a
+		# key, so a capture meant to show a border crossing has to say so,
+		# exactly as `place=` says where to stand and `facing=` which way to
+		# look. Only one value exists, so a typo says so instead of quietly
+		# standing still while the shot waits for a crossing.
+		assert(walk == "door", "walk= expects door")
+		var here_area := world.current
+		_crossing_from = here_area
+		actor.held = Vector2(here_area.portals[here_area.door_cell()]["out"])
 	# The lamp the worker carries is art the light pool has to agree with: the
 	# glass is authored in the colour PointLight2D uses, so it gets its own
 	# slot, moved by the actor each frame and culled like every other light.
 	cycle.follow(actor)
+	# Everything that answers "which ground am I on" is now wired: the sky
+	# re-points its lamps at the current area's anchors, the actor's feet ask
+	# that area's solidity, the stand shows that area's plants. Called once
+	# here, and again by `enter` under the dark of a border crossing.
+	world.attach(cycle, actor, field)
 
 	var camera := Camera2D.new()
 	camera.limit_left = 0
 	camera.limit_top = 0
-	camera.limit_right = Grid.WORLD_TILES.x * Grid.TILE
-	camera.limit_bottom = Grid.WORLD_TILES.y * Grid.TILE
+	camera.limit_right = Grid.MAP_TILES.x * Grid.TILE
+	camera.limit_bottom = Grid.MAP_TILES.y * Grid.TILE
 	camera.position = actor.position
 	actor.add_child(camera)
 
@@ -141,6 +187,14 @@ func _ready() -> void:
 
 func _process(_delta: float) -> void:
 	cycle.focus = actor.position
+	if _crossing_from != null and world.current != _crossing_from:
+		# The far side is the world: the held key has done its job. Letting
+		# go here is what keeps the frames after the swap still - the
+		# transition animation is still opening when the area changes, and a
+		# player who kept stepping would be a different pose in every shot
+		# of one crossing, which is not a thing the review can compare.
+		actor.held = Vector2.ZERO
+		_crossing_from = null
 	if _bench_limit <= 0:
 		return
 	_bench_frames += 1
@@ -162,6 +216,33 @@ func _process(_delta: float) -> void:
 	# `maps`/`start` are the same kind of expectation for the split: the number
 	# of areas the frame registered and the one a run starts in. A map that
 	# stopped being authored would drop this line before it dropped a plant.
+	# `layer_cells`, `plants` and `lights_lit` count only the place the run
+	# is standing in: with one screen per area, a total across two screens is
+	# a number the player can never see, and a map that stopped drawing would
+	# hide inside such a total.
+	if _arg_value("probe") == "1":
+		for map in world.maps:
+			# "the other area" comes out of the registry, as it does in the
+			# self-test: a line that typed the neighbour's name would print
+			# `out=(0, 0)` for a door that exists after a rename, and a third
+			# area would not be probed at all.
+			var other: MapArea = null
+			for candidate in world.maps:
+				if candidate.id != map.id:
+					other = candidate
+					break
+			var out := Vector2i.ZERO
+			if other != null:
+				out = map.exit_dir_toward(other.id)
+			# `beds`/`fallow`/`forage` are here because they are what the
+			# `plants=` field adds up, per area: a place that stopped being
+			# authored shows up as a zero in its own row, not as a smaller
+			# total the player would never notice.
+			print("PROBE-MAP %s door=%s gate=%s out=%s boundary_x=%d far_x=%d lamps=%d beds=%d fallow=%d forage=%d road=%d road_first=%s road_last=%s" % [
+				map.id, str(map.door_cell()), str(map.gateway_cell()), str(out),
+				map.boundary_x(), map.far_x(), map.light_anchors.size(), map.beds.size(),
+				map.fallow_cells.size(), map.forage_cells.size(), map.road_cells.size(),
+				str(map.road_first()), str(map.road_last())])
 	print("BENCH frames=%d loop_ms=%.2f plants=%d lights_lit=%d pool=%d layer_cells=%d maps=%d start=%s pouch=%d store=%d basket=%d flask=%d dry=%d asleep=%d" % [
 		_bench_frames,
 		float(elapsed) / maxf(1.0, float(_bench_frames - 1)),
@@ -170,7 +251,10 @@ func _process(_delta: float) -> void:
 		cycle.pool_size(),
 		world.layer("ground").get_used_cells().size(), # no *_count() in 4.7
 		world.maps.size(),
-		world.start_map().id,
+		# the area this run actually stands on: `map=` overrides the
+		# registered default, and a field that named the default instead would
+		# describe a run the player did not start.
+		world.current.id,
 		work.hand_count,
 		field.store_total(),
 		field.basket_count(),
@@ -181,6 +265,14 @@ func _process(_delta: float) -> void:
 	# The day/night rules are the part of this pass no screenshot can show, so
 	# they are asserted on the live nodes as part of the gate. A failure prints
 	# an `ERROR:` line, which is what the gate already treats as a broken run.
+	# The self-check works beds, and beds are the paddock's ground: a review
+	# run that begins in an area which does not sow has no fallow plot to
+	# answer with, so saying so is honest and calling that a failure is not.
+	# The gate starts in the paddock, where the full check does run.
+	if not world.current.accepts("sow"):
+		print("TEST skipped: %s does not sow, the bed rules need paddock ground"
+			% world.current.id)
+		return
 	var failures := work.self_test()
 	if failures.is_empty():
 		print("TEST sown watered reaped uprooted ok")
@@ -201,7 +293,7 @@ func _fill_pouch() -> void:
 	# species here would be a rule of its own. The pose is left alone on
 	# purpose: `--place` and the camera belong to the run, and sowing is
 	# the gate's job, not the start state's.
-	if not world.start_map().accepts(MapArea.VERB_SOW):
+	if not world.accepts(MapArea.VERB_SOW):
 		return
 	var kind := -1
 	for index in field.species_count():

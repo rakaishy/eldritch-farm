@@ -38,34 +38,66 @@ var lit_count := 0
 var _modulate: CanvasModulate
 var _water: TileMapLayer
 var _lights: Array[PointLight2D] = []
-var _anchors: Array[Vector2] = []
+# Which pool slots stand for a lamp in the place the player is in. A map with
+# fewer lamps than the pool leaves the rest inactive rather than drawing light
+# from an anchor that belongs to the place on the other side of the border.
+# The light nodes carry their own positions: one source for where a lamp is.
+var _anchor_active := PackedByteArray()
 var _flicker_phase: PackedFloat32Array = PackedFloat32Array()
 var _mover: Actor = null
 var _mover_slot := -1
 
 
-func build(asset_kit: AssetKit, anchors: Array, water: TileMapLayer) -> void:
+func build(asset_kit: AssetKit, pool: int) -> void:
 	kit = asset_kit
-	_water = water
+	# One pool for every place, sized for the place with the most lamps plus the
+	# one the player carries: `main.gd` asks `GameWorld` for that number, so a
+	# map that gains a lantern grows the pool by itself, and a map that has
+	# fewer lights uses the pool it was given without a second allocation at
+	# the border.
+	assert(pool > 0 and pool <= MAX_LIGHTS, "the light pool has to hold every lamp and the carried one")
 	_modulate = CanvasModulate.new()
 	add_child(_modulate)
-	for anchor_value in anchors:
-		_anchors.append(anchor_value)
-	for index in mini(MAX_LIGHTS, _anchors.size()):
-		_add_light(_anchors[index])
+	for index in pool:
+		_anchor_active.append(0)
+		_add_light(Vector2.ZERO)
+
+
+func bind_map(area: MapArea) -> void:
+	# The pool lights one place at a time, so this is called at the same instant
+	# the picture swaps: the anchors are re-pointed at the new place's lamps,
+	# the slots that place has no lamp for go inactive, and the carried lamp
+	# keeps its slot. Nodes are never created or destroyed here, only moved and
+	# switched, which is what keeps a border crossing free of allocation.
+	_water = area.layer("water")
+	var anchors := area.light_anchors
+	assert(anchors.size() < _lights.size(),
+		"%s has more lamps than the pool holds" % area.id)
+	for index in _lights.size():
+		_anchor_active[index] = 0
+		_lights[index].visible = false
+	for index in anchors.size():
+		_anchor_active[index] = 1
+		_lights[index].position = anchors[index]
+	if _mover_slot >= 0:
+		_anchor_active[_mover_slot] = 1
+		_lights[_mover_slot].position = _mover.position + _mover.lamp_glass()
 
 
 func follow(carrier: Actor) -> void:
 	# One pool slot tracks a moving lamp instead of a fixed world point, so the
 	# lantern a worker carries lights the way the gate's do: same flicker, same
-	# darkness ramp, same cull. One slot - there is one player - and the pool
+	# darkness ramp, same cull. The last slot is reserved for it, which is why
+	# `main.gd` asks for a pool of lamps + 1 - there is one player, and the
 	# cap stays a rule rather than a suggestion.
-	if _lights.size() >= MAX_LIGHTS or _mover_slot >= 0:
+	if _mover_slot >= 0:
 		return
+	assert(_lights.size() < MAX_LIGHTS, "no slot left for the carried lamp")
 	_mover = carrier
-	_mover_slot = _anchors.size()
-	_anchors.append(_mover.position + _mover.lamp_glass())
-	_add_light(_anchors[_mover_slot])
+	_mover_slot = _lights.size() - 1
+	_anchor_active[_mover_slot] = 1
+	_lights[_mover_slot].position = _mover.position + _mover.lamp_glass()
+
 
 
 func _add_light(at: Vector2) -> void:
@@ -110,21 +142,25 @@ func _light_pool(darkness: float) -> void:
 	# lights inside the viewport are ever enabled, and none are allocated here.
 	var half := Vector2(Grid.VIEW) * 0.5 + Vector2(VIEW_MARGIN, VIEW_MARGIN)
 	var view := Rect2(focus - half, half * 2.0)
-	if _mover_slot >= 0:
+	if _mover_slot >= 0 and _anchor_active[_mover_slot]:
 		# Re-read the carrier every frame: no allocation. The offset comes from the
 		# actor because which hand the glass is in depends on which row the sprite
 		# shows, so a turn moves the light with the lamp instead of leaving it on
 		# the old hand.
-		_anchors[_mover_slot] = _mover.position + _mover.lamp_glass()
+		_lights[_mover_slot].position = _mover.position + _mover.lamp_glass()
 	lit_count = 0
 	for index in _lights.size():
+		if not _anchor_active[index]:
+			# No lamp here: this place does not have one at that slot.
+			_lights[index].visible = false
+			continue
 		# Two gates, and both are needed. The view rectangle is why a 24-light
 		# pool is free; the darkness test is what keeps a day capture comparable with
 		# the art it was authored from: an enabled light lifts every art pixel inside
 		# its radius by roughly 5% even at the `0.10` day end of the ramp, which made
 		# per-cell colour counts and the character sheet disagree for reasons that
 		# had nothing to do with the art. A lantern is not lit at noon.
-		var on := darkness > 0.0 and view.has_point(_anchors[index])
+		var on := darkness > 0.0 and view.has_point(_lights[index].position)
 		_lights[index].visible = on
 		if not on:
 			continue

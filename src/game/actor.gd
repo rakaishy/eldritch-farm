@@ -10,6 +10,12 @@ const FEET_HALF := Vector2(11, 5)    # the collision box, under the sprite mass
 
 var world: GameWorld = null
 var facing_name := "down" # the manifest row name the sprite is showing, read by FarmWork
+var held := Vector2.ZERO
+ # `walk=door` on the run line: the direction a headless run is holding. A
+ # still never presses a key, so a capture meant to show a border crossing
+ # has to say so, exactly as `place=` says where to stand and `facing=` which
+ # way to look. Read through `_read_input`, so the shot takes the same path
+ # a held key takes - turn, walk, ask the door - and not a shortcut around it.
 var _anim_time := 0.0
 var _row_for: Dictionary = {} # facing name -> row index, from the manifest
 var _dir_row := 0
@@ -45,6 +51,13 @@ func cell() -> Vector2i:
 
 
 func _physics_process(delta: float) -> void:
+	if world.transitioning():
+		# The screen is changing: the ground under these feet is not decided
+		# yet, and a player who kept stepping through the dark would read the
+		# two screens as one long sheet panning past. Hold the last frame
+		# instead: the walk stops at the line, and the next frame after the
+		# swap is an ordinary frame on new ground.
+		return
 	var wanted := _read_input()
 	if wanted.length_squared() <= 0.0:
 		_anim_time = 0.0
@@ -153,19 +166,42 @@ func _first_row_name() -> String:
 func _walk(step: Vector2) -> void:
 	# axis-separated so brushing a wall never kills forward motion. At 60 fps a
 	# 210 px/s step is 3.5px, well under half a tile, so no swept test is needed.
+	var before := position
 	if _feet_clear(position + Vector2(step.x, 0.0)):
 		position.x += step.x
 	if _feet_clear(Vector2(position.x, position.y) + Vector2(0.0, step.y)):
 		position.y += step.y
-	position.x = clampf(position.x, Grid.TILE, (Grid.WORLD_TILES.x - 1) * Grid.TILE)
-	position.y = clampf(position.y, Grid.TILE, Grid.WORLD_TILES.y * Grid.TILE)
+	# One place's screen, not a shared world: the edge of the map is where this
+	# place ends. `open()` already refuses a cell off the grid, so this clamp
+	# only stops a player who walked to the boundary's own opening.
+	position.x = clampf(position.x, 0.0, Grid.MAP_TILES.x * Grid.TILE)
+	position.y = clampf(position.y, 0.0, Grid.MAP_TILES.y * Grid.TILE)
+	_ask_door(before, position)
+
+
+func _ask_door(from: Vector2, to: Vector2) -> void:
+	# The step passed the line of an opening this map declares, so the walk
+	# has left this place. `GameWorld.enter` starts the fade; the actual swap
+	# happens under the dark at the middle of it, not here.
+	var door := world.current.door_between(from, to)
+	if door.is_empty():
+		return
+	world.enter(String(door["to"]), door["at"])
 
 
 func _feet_clear(px: Vector2) -> bool:
-	return _open(px + Vector2(-FEET_HALF.x, FEET_HALF.y)) \
-		and _open(px + Vector2(FEET_HALF.x, FEET_HALF.y)) \
-		and _open(px + Vector2(-FEET_HALF.x, 0.0)) \
-		and _open(px + Vector2(FEET_HALF.x, 0.0))
+	# A foot stands on one cell: the sprite's baseline is the ground line, so
+	# the box that answers "can I stand here" sits just above that line, inside
+	# the cell the player is on, and never reaches the row nearer the camera.
+	# Asking that row would make the player collide with everything they are
+	# standing in front of (Y-sort already draws those over them), and it made
+	# a one-cell gateway unwalkable: the jamb below the opening is nearer the
+	# camera than the foot, so the gate blocked its own gate and no walk could
+	# ever cross the border.
+	return _open(px + Vector2(-FEET_HALF.x, -1.0)) \
+		and _open(px + Vector2(FEET_HALF.x, -1.0)) \
+		and _open(px + Vector2(-FEET_HALF.x, -1.0 - FEET_HALF.y)) \
+		and _open(px + Vector2(FEET_HALF.x, -1.0 - FEET_HALF.y))
 
 
 func _open(px: Vector2) -> bool:
@@ -181,6 +217,10 @@ func _advance_anim(delta: float) -> void:
 func _read_input() -> Vector2:
 	# Raw keys on purpose: the Input Map is project settings, and inventing
 	# actions here would leave the shipped build with keys nobody bound.
+	if held != Vector2.ZERO:
+		# The run line's held direction answers first: a still that asked to
+		# cross a border is asking for this, and no key is pressed for it.
+		return held
 	var direction := Vector2.ZERO
 	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
 		direction.x += 1.0

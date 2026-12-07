@@ -266,7 +266,7 @@ func _update_aim() -> void:
 	_cursor.visible = show
 	if not show:
 		return
-	_cursor.position = Grid.cell_px(_aim) + Vector2(Grid.TILE * 0.5, Grid.TILE * 0.5)
+	_cursor.position = Grid.cell_center(_aim)
 	# The brackets ask in the palette: gold where a verb would work here under
 	# this sky, rust where the sky refuses. That single cue is what lets the
 	# player learn the rule without reading a message: a moonlily seed in hand
@@ -442,12 +442,12 @@ func _kind_with_stock() -> int:
 
 
 func _map() -> MapArea:
-	# The map the player is standing on, asked when it is asked. There is no
-	# cached "current map": the walk sets nothing, so the answer changes the
-	# frame the feet cross the gate, and a run that is told where to stand
-	# (`--place`) or moved by the self-test stays honest without a bookkeeping
-	# step that could be forgotten. One dictionary read, no allocation.
-	return world.map_at(Grid.stand_cell(actor.position))
+	# The place the player is standing in, which with one screen drawn at a
+	# time is simply the world's current area: the walk that crosses the
+	# boundary sets it, so a run told where to stand (`--place`) or moved by
+	# the self-test stays honest without a bookkeeping step in this node that
+	# could be forgotten. One property read, no allocation.
+	return world.current
 
 
 func map_id() -> String:
@@ -537,7 +537,7 @@ func _find_target(mode: int) -> Vector2i:
 	var base := actor.cell()
 	for step in range(1, REACH + 1):
 		var cell: Vector2i = base + offset * step
-		if not Grid.in_world(cell):
+		if not Grid.in_map(cell):
 			break
 		var planted := field.index_at(cell) >= 0
 		if mode == MODE_PLANTED:
@@ -718,7 +718,7 @@ func self_test() -> PackedStringArray:
 	if day_kind < 0 or night_kind < 0:
 		fails.append("the manifest has no day species and no night species")
 		return fails
-	var plot: Array[Vector2i] = world.fallow_cells
+	var plot: Array[Vector2i] = world.fallow_cells()
 	if plot.is_empty():
 		fails.append("no fallow plot to sow into")
 		return fails
@@ -848,18 +848,50 @@ func self_test() -> PackedStringArray:
 		fails.append("a full store did not refill the pouch")
 	actor.position = pose_b
 	actor.facing_name = facing_b
+	# The pose the pass started from, kept to be restored at the end like the
+	# other poses in this pass: the walk-cycle assertions below run with the
+	# actor wherever the last verb left them, and the run has to leave the
+	# player where the player was.
+	var pose := actor.position
+	var facing := actor.facing_name
 	# --- the aim ray ------------------------------------------------------
 	# A verb has to land on the ground the worker is looking at, so the test
 	# stands the actor where a worker would stand and checks what the ray hits.
-	var pose := actor.position
-	var facing := actor.facing_name
-	actor.position = Grid.feet_px(Vector2i(18, 22))
-	actor.facing_name = "up"
-	var aim := _find_aim()
-	if aim != Vector2i(18, 20):
-		fails.append("the aim ray did not reach the bed in front of the worker")
-	elif field.index_at(aim) < 0:
-		fails.append("the aim ray missed the plant it was pointed at")
+	# The pose is found by reading this place's own ground layer for tilled
+	# cells that carry a plant: the beds belong to the area's layout, so a
+	# coordinate typed here is one the layout is free to move, and the test
+	# would then be aiming at nothing while still passing its own arithmetic.
+	var bed_cell := Vector2i.ZERO
+	var bed_from := Vector2i.ZERO
+	for scan_y in range(Grid.MAP_TILES.y):
+		for scan_x in range(Grid.MAP_TILES.x):
+			var planted_cell := Vector2i(scan_x, scan_y)
+			if field.index_at(planted_cell) < 0:
+				continue # nothing standing there to point at
+			if not world.tile_at("ground", planted_cell).begins_with("soil"):
+				continue # the wood's floor grows things; a bed is the pose here
+			var stood_on := planted_cell + Vector2i(0, 2)
+			if not world.open(stood_on):
+				continue # a worker has to be able to stand where they are told
+			bed_cell = planted_cell
+			bed_from = stood_on
+			break
+		if bed_cell != Vector2i.ZERO:
+			break
+	var aim := NO_CELL
+	if bed_cell == Vector2i.ZERO:
+		fails.append("%s planted nothing a worker could stand in front of"
+			% world.current.id)
+	else:
+		actor.position = Grid.feet_px(bed_from)
+		actor.facing_name = "up"
+		aim = _find_aim()
+		if aim == NO_CELL:
+			fails.append("the aim ray found nothing in front of a planted bed")
+		elif field.index_at(aim) < 0:
+			fails.append("the aim ray missed the plant it was pointed at")
+		elif aim.x != bed_from.x or aim.y >= bed_from.y or bed_from.y - aim.y > REACH:
+			fails.append("the aim ray answered about a cell it was not pointed at")
 	# --- the wood's verb, pointed at the wrong kind of plant ----------------
 	# The gather key only works on a plant the manifest says grows wild, so the
 	# same press over a bed crop has to refuse and name the verb that belongs
@@ -880,16 +912,31 @@ func self_test() -> PackedStringArray:
 			fails.append("a gather in a bed invented a seed")
 		elif field.index_at(aim) != bed_aim:
 			fails.append("a gather in a bed moved the crop it was pointed at")
-	# The bank is all it takes to refill: the test stands the worker in the
-	# pond's edge and checks the flask comes full without a verb being pressed.
-	actor.position = Grid.feet_px(Vector2i(12, 24))
-	if not world.tile_at("water", actor.cell()).is_empty():
-		var dry := flask
-		_fill_flask()
-		if flask <= dry:
-			fails.append("standing in the bank did not fill the flask")
+	# The bank is all it takes to refill: the test stands the worker on water
+	# this place drew, found by reading the water layer for a bank the player
+	# can stand on - the flask rule says water is a place you walk to, so a
+	# shore that is solid is a rule contradiction, not just a bad pose.
+	var bank := Vector2i.ZERO
+	for scan_y in range(Grid.MAP_TILES.y):
+		for scan_x in range(Grid.MAP_TILES.x):
+			var probe := Vector2i(scan_x, scan_y)
+			var tile_name := world.tile_at("water", probe)
+			if not tile_name.begins_with("shore") and not tile_name.begins_with("water"):
+				continue
+			if not world.open(probe):
+				continue # the flask rule means a bank must be standable
+			bank = probe
+			break
+		if bank != Vector2i.ZERO:
+			break
+	if bank == Vector2i.ZERO:
+		fails.append("this place drew water nothing can stand in")
 	else:
-		fails.append("the pond's edge is not where the layout says it is")
+		actor.position = Grid.feet_px(bank)
+		var dry_before := flask
+		_fill_flask()
+		if flask <= dry_before:
+			fails.append("standing in the bank did not fill the flask")
 
 	# --- darkness -----------------------------------------------------------
 	cycle.phase = 0.85
@@ -941,195 +988,119 @@ func self_test() -> PackedStringArray:
 		# ground took it, so a player who misreads the sky does not also lose
 		# the seed. This is the other half of "sowing costs a seed".
 		fails.append("a sowing the panel refused spent a seed")
-	# --- the wood: a door that can be walked through, and the road to it ----
-	# The second area is only a second area if the player can get there and
-	# find something to act on, and neither half of that can be shown by one
-	# still frame: the route is a line across two areas, and gathering is a
-	# verb that moves a seed into a store the player is reading. Asserted as
-	# tiles the render draws, the same shape `_is_soil` is checked with, so a
-	# layout edit that quietly removes the opening or a stretch of cobbles fails
-	# here instead of becoming another report that the wood is hard to find.
-	# The door is a hole in the fence line, read from the fence itself rather
-	# than from a constant: the walls layer runs a vertical line of fence along
-	# one column, and the cell of that column on the road's row whose two
-	# neighbours carry a wall while it carries none is the opening. If the
-	# fence closes up no door is found and this says so; if it moves, the test
-	# follows it. More than one hole on the road's row is a second gate with
-	# no road to it, which is the same complaint in the other direction.
-	var door_cols: Array[int] = []
-	for x in range(Grid.WORLD_TILES.x):
-		var above := world.tile_at("walls", Vector2i(x, world.YARD_ROW - 1))
-		var below := world.tile_at("walls", Vector2i(x, world.YARD_ROW + 1))
-		if above.is_empty() or below.is_empty():
-			continue
-		if not world.tile_at("walls", Vector2i(x, world.YARD_ROW)).is_empty():
-			continue
-		door_cols.append(x)
-	if door_cols.size() != 1:
-		fails.append("the road crosses %d fences on its own row, not one" % door_cols.size())
-	var west_door := Vector2i(world.WEST_GATE.x, world.YARD_ROW)
-	if door_cols.size() == 1:
-		west_door = Vector2i(door_cols[0], world.YARD_ROW)
-		if not world.open(west_door):
-			fails.append("the wood's door is not something the player can walk through")
-		# The jambs are the heavy uprights, not just any wall: a run of two
-		# rails with only corner posts reads as a wire strung across the
-		# paddock, and the gap it leaves is not a gate.
-		for jamb_y in [world.YARD_ROW - 1, world.YARD_ROW + 1]:
-			if world.tile_at("walls", Vector2i(west_door.x, jamb_y)) != "fence_post_v":
-				fails.append("the wood's door has no jamb at %d,%d" % [
-					west_door.x, jamb_y])
-	# The wood is entered after dark and the wood's plants are the night pair,
-	# so the road has to be lit at its mouth. Measured in a capture: the gate
-	# cell falls from mean 68.8 by day to 45.3 at night, a ratio of 0.66,
-	# while the wood's own road and the far field fall to 0.33 - and both are
-	# 68.8 by day, which is what makes that ratio mean "lit" and not "bright
-	# tile". Re-measure if this ever moves.
-	# Flanking the opening, not standing in it: a lamp is solid, so a post
-	# based on the crossing row would put its own body in the road (tall art
-	# marks the row it draws over as solid as well as its base, which is why
-	# the two posts here are deliberately NOT mirror images of each other).
-	# Counted in the cells around the door rather than by a named row, so the
-	# check follows whichever offset the layout needs.
-	var mouth_cells: Array[Vector2i] = []
-	for scan_y in range(world.YARD_ROW - 2, world.YARD_ROW + 3):
-		for scan_x in range(west_door.x - 2, west_door.x + 3):
-			if world.tile_at("build_kit", Vector2i(scan_x, scan_y)) == "lantern_post_32x64":
-				mouth_cells.append(Vector2i(scan_x, scan_y))
-	# A counted post is not a lit door: the loop above reads the drawn prop, while
-	# `light_anchors` is what the night actually uses, so a post whose light was
-	# dropped has to fail as the door going dark for the player rather than leave
-	# it unlit with the gate green. The scan finds the cell the art is WRITTEN
-	# to, one row above the base `_stamp` was asked for, so the base is read back
-	# using the height the manifest declares for this tile before the glass is
-	# looked for (44px above the base - the same arithmetic the authoring writes).
-	var post_px := kit.art_size("build_kit", "lantern_post_32x64")
-	if mouth_cells.size() < 2:
-		fails.append("the wood's road has no lamp at its mouth")
-	elif post_px.y < Grid.TILE:
-		# A name the manifest does not size reads as one cell tall, which would
-		# blame a light for the layout's mistake, so it fails as itself.
-		fails.append("the wood's mouth lamps name a prop the manifest does not size")
+	# --- the boundary: one walk, and the screen that changes because of it --
+	# Every claim about this border that is about CELLS - one opening in each
+	# place's own fence, the heavy jambs either side of it, cobbles through
+	# the gap, two lamps that light it, a route that is a connected set a
+	# player can stand on - is asserted while the map is being authored, in
+	# `MapArea.assert_own_rules`, because that is where those cells are
+	# written and where a failure can name the layout that wrote them.
+	# What only a RUN can show is asserted here: that walking out of one
+	# place changes which place the game is, that the same cell answers
+	# differently on either side of that line, and that the crossing itself
+	# spends nothing. A world still drawing both areas on one grid would
+	# pass every check in the other file and fail these, which is the
+	# whole of the complaint this split answers.
+	var start := world.current
+	if start == null:
+		fails.append("no place is the world, so there is nothing to cross")
 	else:
-		var post_rows: int = maxi(1, int(ceil(float(post_px.y) / Grid.TILE)))
-		var lit_mouth := 0
-		for drawn in mouth_cells:
-			var lamp_base := drawn + Vector2i(0, post_rows - 1)
-			if world.light_anchors.has(Grid.feet_px(lamp_base) + Vector2(0, -44)):
-				lit_mouth += 1
-		if lit_mouth < 2:
-			fails.append("the wood's mouth lamps draw a post but light nothing")
-	if world.road_cells.size() < 12:
-		fails.append("there is no route worth calling a road")
-	# The route as a walk, not as a rectangle: flood the cobbles from one end
-	# and require the far end to be reachable, so a gap anywhere in the line
-	# - the lane, the yard row, or the leg into the trees - fails as the bug
-	# the player actually complains about. Which end is which is read from the
-	# cells themselves, so the test follows the layout rather than copying it.
-	var road_here: Dictionary[Vector2i, bool] = {}
-	var lo := Vector2i(4096, 4096)
-	for road_cell in world.road_cells:
-		if world.tile_at("ground", road_cell) != "path_stone":
-			fails.append("a road cell is not cobbles at %d,%d" % [road_cell.x, road_cell.y])
-		# Cobbles are not a route if something stands on them: the player's
-		# complaint is "there is no way into the other area", and a solid prop
-		# in the walking line is exactly that. Solidity is not a ground tile, so
-		# no amount of tile-checking sees it - the cell has to be asked about
-		# as a place to stand, and the first blocker named, not just counted.
-		elif not world.open(road_cell):
-			fails.append("the route is stood in at %d,%d, so it is not a way through" % [
-				road_cell.x, road_cell.y])
-		road_here[road_cell] = true
-		lo = Vector2i(mini(lo.x, road_cell.x), mini(lo.y, road_cell.y))
-	# The list is a set of cells or it is not a route: a cell counted twice
-	# makes the length a lie about how long the walk is, and every consumer
-	# that iterates it treats it as a set, so the count is asserted rather
-	# than assumed. (The duplicate this found was the lane's own crossing cell
-	# being appended by both legs.)
-	if world.road_cells.size() != road_here.size():
-		fails.append("the route lists %d cells for %d cobbles, so it is not a set" % [
-			world.road_cells.size(), road_here.size()])
-	var west_end := Vector2i(lo.x, world.YARD_ROW)
-	var reached: Dictionary[Vector2i, bool] = {}
-	var queue: Array[Vector2i] = [west_end]
-	var dirs: Array[Vector2i] = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
-	while not queue.is_empty():
-		var here: Vector2i = queue.pop_back()
-		if reached.has(here):
-			continue
-		reached[here] = true
-		for step in dirs:
-			if road_here.has(here + step):
-				queue.append(here + step)
-	if reached.size() != road_here.size():
-		fails.append("the road is broken: only %d of %d cobbles are reachable" % [
-			reached.size(), road_here.size()])
-	# A door is on the route or it is a hole in a fence somewhere else. Neither
-	# the door's own cell nor the lamps' columns say which, so the test asks
-	# for cobbles on both sides of it - a crossing has a road running through
-	# it - and the walk below then proves the player can use it.
-	if not road_here.has(Vector2i(west_door.x - 1, west_door.y)) \
-			or not road_here.has(Vector2i(west_door.x + 1, west_door.y)):
-		fails.append("the wood's door is not on the road: the cobbles do not continue through it")
-	# The route is then walked by the thing that walks: `open()` per cell says
-	# every cell is passable on its own, and the flood says they form a line,
-	# but the player's feet test a BOX across cell boundaries, so a one-cell
-	# door with a solid jamb either side can still be a wall in practice. Only
-	# the actor's own `_walk` knows that, so the transition is asserted by
-	# walking it - out of the paddock, into the wood, and back - and a layout
-	# edit that pinches the door fails here instead of in a player's report.
-	var walk_pose := actor.position
-	var walk_facing := actor.facing_name
-	# Start on the patio boards beside the door (`GATE_X + 1`), which is where
-	# the player's first step out of the house lands - `GATE_X` itself is the
-	# lane's cobbles, so the walk from here crosses the deck and then the whole
-	# cobbled line: a prop anywhere on it has to stop the test, not only one
-	# beside the gate. Dead centre of the cell, because a position on a cell
-	# boundary samples the row next to it and tests a road the player is not
-	# standing on.
-	actor.position = Vector2(
-		(world.GATE_X + 1) * Grid.TILE + Grid.TILE * 0.5,
-		world.YARD_ROW * Grid.TILE + Grid.TILE * 0.5)
-	var step_px := Actor.SPEED / 60.0 # one frame's step at the run's fixed fps
-	var into_wood := false
-	var walked := 0
-	var saw_gate := false
-	while walked < 900 and not into_wood:
-		actor._walk(Vector2(-step_px, 0.0))
-		walked += 1
-		# The route has to go through the authored opening, not leak around a
-		# fence: if the walk never stood in the gate cell it found some other
-		# way through, which is a different (and unlit) way.
-		if actor.cell() == west_door:
-			saw_gate = true
-		into_wood = Grid.contains(world.WOOD, actor.cell())
-	if not into_wood:
-		fails.append("walking west from the door never reaches the wood: stopped at %d,%d" % [
-			actor.cell().x, actor.cell().y])
-	elif not saw_gate:
-		fails.append("the walk into the wood did not pass through its gate")
-	var back_out := false
-	walked = 0
-	while walked < 900 and not back_out:
-		actor._walk(Vector2(step_px, 0.0))
-		walked += 1
-		back_out = actor.cell().x > world.FARMSTEAD.position.x \
-			and world.tile_at("ground", actor.cell()) == "path_stone"
-	if not back_out:
-		fails.append("the wood's door does not lead back into the paddock: stopped at %d,%d" % [
-			actor.cell().x, actor.cell().y])
-	actor.position = walk_pose
-	actor.facing_name = walk_facing
-	for forage_cell in world.forage_cells:
-		if not world.grows_wild(forage_cell):
-			fails.append("a forage cell is not the wood's ground at %d,%d" % [
-				forage_cell.x, forage_cell.y])
-	if world.grows_wild(plot[0]):
-		fails.append("a bed counts as the wood's ground")
-	# Standing on the road and looking north is the gather pose. The test finds
-	# one that really reaches: a trunk or another plant one row short would
-	# make the panel answer about a different cell than the one being asserted,
-	# which is the same reason the empty-pouch block above moves one column.
+		# Which place is "the other one" is read out of the registry, never
+	# named here: a test that typed `wood` would pass a build where that
+	# area had been renamed, and would say nothing about a third one.
+		var other: MapArea = null
+		for listed_value in world.maps:
+			var listed: MapArea = listed_value
+			if listed.id == start.id:
+				continue
+			if other == null:
+				other = listed
+		if other == null:
+			fails.append("a world with one place cannot answer being separate scenes")
+		else:
+			# The ground first: the other place's plants must not answer
+			# while THIS place is the world. `grows_wild` reads the ground
+			# layer of the current map, so "the forest is on the same
+			# map as the farm" would make the count below nonzero.
+			var forage: Array[Vector2i] = other.forage_cells
+			if forage.is_empty():
+				fails.append("%s is a second place that grows nothing in it" % other.id)
+			else:
+				var answered := 0
+				for probe_cell in forage:
+					if world.grows_wild(probe_cell):
+						answered += 1
+				if answered > 0:
+					fails.append("%d of %s's plants answer while %s is the world"
+						% [answered, other.id, start.id])
+			# Now the walk. Stood on the door of the place a run starts in
+			# and looking the way that place says its door opens: the cell
+			# and the direction both come out of the portal this map
+			# declared, so the pose follows whichever way round the areas
+			# are registered and neither half of the door is typed here.
+			var stand := start.door_cell()
+			var out := start.exit_dir_toward(other.id)
+			if out == Vector2i.ZERO or not world.open(stand):
+				fails.append("%s's door is not ground to stand on and walk out of"
+					% start.id)
+			else:
+				var gate := start.gateway_cell()
+				var hand_cross := hand_count
+				var flask_cross := flask
+				var store_cross := field.store_total()
+				var seen_gate := false
+				var crossed := false
+				var walk_steps := 0
+				actor.turn_to(actor._facing_name(Vector2(out)))
+				actor.position = Grid.feet_px(stand)
+				while walk_steps < 240 and not crossed:
+					if world.transitioning():
+						# The screen is changing and a headless run has no
+						# frame loop to wait for, so the fade is driven the
+						# way `GameWorld._process` drives it: the world
+						# changes under the dark at the middle of it, which
+						# is exactly where the player would see it change.
+						world._process(1.0 / 60.0)
+						if world.current != start:
+							crossed = true
+						continue
+					walk_steps += 1
+					actor._walk(Vector2(out) * Actor.SPEED / 60.0)
+					# The player's own feet decide: standing in the opening's
+					# cell is the claim that the walk went THROUGH the gate
+					# rather than having found a way around the fence.
+					if Grid.px_cell(actor.position) == gate:
+						seen_gate = true
+					if world.current != start:
+						crossed = true
+				if not crossed:
+					fails.append("walking out of %s never changed the world" % start.id)
+				else:
+					while world.transitioning():
+						world._process(1.0 / 60.0)
+					# The far side of a border is a place, not a view: the
+					# player ends standing on that area's own door, on its
+					# walked way, and the stand the field counts there is
+					# that area's stand. The counters line prints the same
+					# numbers, so a crossing that only panned a camera
+					# would fail here and read fine on screen.
+					if world.current != other:
+						fails.append("%s's door led somewhere other than %s"
+							% [start.id, other.id])
+					elif Grid.stand_cell(actor.position) != other.door_cell():
+						fails.append("the crossing did not end on %s's own door" % other.id)
+					elif not seen_gate:
+						fails.append("the world changed without the walk standing in its opening")
+					elif hand_count != hand_cross or flask != flask_cross 							or field.store_total() != store_cross:
+						fails.append("a border crossing spent a seed, a pouch charge or a flask")
+					elif field.plant_count() != forage.size():
+						fails.append("%s is the world but the field counts %d plants for %d of its own"
+							% [other.id, field.plant_count(), forage.size()])
+			# Standing on the road and looking north is the gather pose. The
+			# test finds one that really reaches: a trunk or another plant
+			# one row short would make the panel answer about a different
+			# cell than the one being asserted.
+
 	var pose_wood := actor.position
 	var facing_wood := actor.facing_name
 	var stand_cell := Vector2i.ZERO
@@ -1139,7 +1110,7 @@ func self_test() -> PackedStringArray:
 	# something, and a stand whose plants only start halfway back is the same
 	# complaint as a door that is hard to find. So this is asserted rather
 	# than hoped for, and the failure names the promise the path makes.
-	for forage_cell in world.forage_cells:
+	for forage_cell in world.forage_cells():
 		for back_step in range(1, REACH + 1):
 			var from_cell := forage_cell + Vector2i(0, back_step)
 			if world.tile_at("ground", from_cell) != "path_stone" or not world.open(from_cell):
@@ -1214,135 +1185,144 @@ func self_test() -> PackedStringArray:
 			fails.append("a gathered plant does not ask for water again")
 		elif field.ripe(gathered):
 			fails.append("a gathered plant went on holding its seed")
-	# ---------- the maps ----------
-	# What the split itself promises, in the same style as every other claim
-	# here: each area names the jobs its own ground is written for, the door
-	# is the cell where the answer changes, and a job the ground is silent
-	# about is refused AS that ground - before a seed, a charge or a plant
-	# is touched - and the panel never offers it. A map whose list went
-	# empty, or whose gate stopped being a border, fails here rather than
-	# as a player who cannot work.
-	var wood_map := world.map_by_id(WoodMap.MAP_ID)
-	var farm_map := world.map_by_id(PaddockMap.MAP_ID)
-	if wood_map == null or farm_map == null:
-		fails.append("a map is not registered, so no ground has a job list")
+	# ---------- the places, one at a time -----------------------------------
+	# What the split promises the player, asked of every registered area in
+	# turn rather than of two named ones: the readout names the ground under
+	# the feet and lists exactly that ground's jobs, a job it is silent about
+	# is refused AS that ground - before a seed, a charge or a plant is
+	# touched - and the panel never offers it. A third area would be covered
+	# by this loop the same way; an area whose list went empty, or whose
+	# readout stopped naming it, fails here rather than as a player who
+	# cannot work.
+	if world.maps.size() < 2:
+		fails.append("the readout has one ground to name")
 	else:
-		# The two lists differ in exactly the two jobs that are what each
-		# place is FOR: `gather` is the wood's reason to exist, `sow` is
-		# the field's. If either grew the other's verb the split would be
-		# decoration, and a future map that names a job nothing can do is
-		# caught at build time (`GameWorld._check_maps`).
-		if not wood_map.accepts(MapArea.VERB_GATHER) \
-				or wood_map.accepts(MapArea.VERB_SOW):
-			fails.append("the wood is not the only ground that gathers")
-		elif not farm_map.accepts(MapArea.VERB_SOW) \
-				or farm_map.accepts(MapArea.VERB_GATHER):
-			fails.append("the farmstead is not the only ground that sows")
-		# The door is a border, not a decoration: the pair of cells the
-		# portal names is exactly where one ground stops answering, and the
-		# player standing on either one is asked a different question.
-		elif world.map_at(west_door) != farm_map \
-				or world.map_at(WoodMap.APPROACH) != wood_map:
-			fails.append("the wood's door is not where the answers change")
-		else:
-			# Two poses, one per area, at the key the OTHER ground works with:
-			# the field's sowing key among the trees, the wood's gathering
-			# key in the beds. The refusal has to cost nothing and say which
-			# ground refuses. The panel is asked at the same pose because a
-			# prompt offering a job the ground would refuse is the pair of
-			# lies the user's complaint is about - the key looks live and
-			# the ground does not do that job.
-			var silent_poses: Array[Vector2i] = [WoodMap.APPROACH]
-			if not world.fallow_cells.is_empty():
-				silent_poses.append(world.fallow_cells[0])
-			var pose_before := actor.position
-			var facing_before := actor.facing_name
-			for stood_value in silent_poses:
-				var stood: Vector2i = stood_value
-				var here := world.map_at(stood)
-				# The job this ground has no rule for: `gather` in the beds,
-				# `sow` among the trees. Each is a key the other place works
-				# with every day, so neither refusal can be an accident of
-				# what happens to be under the cursor.
-				var absent_job := MapArea.VERB_GATHER
-				if here == wood_map:
-					absent_job = MapArea.VERB_SOW
-				# Stood on that ground, looking the way it was authored to be
-				# worked from: `feet_px` + `Grid.stand_cell` agree, so the
-				# map the refusal names is the one the player can see.
+		# The direction the aim ray walks first, from the table the ray
+		# itself reads: a pose named by hand is a pose the aim code may
+		# not have used.
+		var face_first := MapArea.AIM_DIRS[0]
+		for area_value in world.maps:
+			var area: MapArea = area_value
+			# Staged the way the game reaches a place - through a door and
+			# under the fade. Writing a position across the border would
+			# test a state no player is ever in, which is how a split
+			# can look proven and not be.
+			world.enter(area.id, area.door_cell())
+			while world.transitioning():
+				world._process(1.0 / 60.0)
+			if world.current != area:
+				fails.append("a door did not lead to %s" % area.id)
+				continue
+			# The jobs this ground is silent about: any job another area
+			# works with. In this build two of those are the reason the
+			# areas are not one field - `gather` belongs to the ground
+			# that grows things wild, `sow` to the ground with tilled
+			# beds - so neither refusal can be an accident of what happens
+			# to be under the cursor.
+			var silent_jobs: Array[String] = []
+			for other_value in world.maps:
+				var other_area: MapArea = other_value
+				if other_area.id == area.id:
+					continue
+				for job in other_area.verbs:
+					var job_name := String(job)
+					if not area.accepts(job_name) and not silent_jobs.has(job_name):
+						silent_jobs.append(job_name)
+			if silent_jobs.is_empty():
+				fails.append("%s answers every job another ground works, so the split is decoration"
+					% area.id)
+				continue
+			# Two poses per area where possible: the cell a run starts on
+			# there, and a fallow plot when this ground has one, because
+			# the fallow plot is the pose where the panel is confidently
+			# offering a job - so it is the pose where a job the ground
+			# does not do has to be refused rather than merely absent.
+			var poses: Array[Vector2i] = [area.spawn]
+			for fallow_cell in world.fallow_cells():
+				poses.append(fallow_cell)
+			for stood in poses:
+				var job_key := silent_jobs[0]
 				actor.position = Grid.feet_px(stood)
-				actor.facing_name = "up"
+				actor.turn_to(actor._facing_name(Vector2(face_first)))
 				var hand_silent := hand_count
 				var flask_silent := flask
 				var store_silent := field.store_total()
-				var plants_silent := field.plant_count()
-				_press(int(_key_of_verb[absent_job]))
-				if hand_count != hand_silent or flask != flask_silent \
-						or field.store_total() != store_silent \
-						or field.plant_count() != plants_silent:
-					fails.append("%s spent something on a key it refuses" % here.id)
+				_press(int(_key_of_verb[job_key]))
+				if hand_count != hand_silent or flask != flask_silent 						or field.store_total() != store_silent:
+					fails.append("%s spent something on a job it refuses" % area.id)
 				elif status_ok or not status.contains(
-						"%s does not %s here" % [here.id, absent_job]):
+						"%s does not %s here" % [area.id, job_key]):
 					fails.append("%s's refusal did not name the ground or the job [%s]"
-						% [here.id, status])
-				# The panel at the same pose: a prompt may only promise a job
-				# this ground does, so a key that looks live cannot be one
-				# the ground is silent about. A seed key is not a job, so it
-				# is not asked of the map - `fill the pouch` is a refill, not
-				# a job the ground answers to.
+						% [area.id, status])
+				# The panel at the same pose: a prompt may only promise a
+				# job this ground does. A seed key is not a job, so it is
+				# not asked of the map - `fill the pouch` is a refill.
 				_update_aim()
 				_update_hint()
 				var hinted_verb := _verb_name(_key_code(hint_key))
-				if not hinted_verb.is_empty() and not here.accepts(hinted_verb):
+				if not hinted_verb.is_empty() and not area.accepts(hinted_verb):
 					fails.append("the panel offered %s a job its ground is silent about"
-						% here.id)
-				# The readout is the same answer in words, so it is asked at
-				# the same pose: it has to name the ground under the feet
-				# and list exactly that ground's jobs, each with the key this
-				# build would accept. The legend is parsed back out of the
-				# string `verb_legend` prints rather than rebuilt by the
-				# test, because a test that re-derived the list would pass
-				# for a legend that disagrees with the map it names.
-				if map_id() != here.id:
-					fails.append("the readout names %s for ground that is %s"
-							% [map_id(), here.id])
+						% area.id)
+				# The readout is the same answer in words, so it is asked
+				# at the same pose: it has to name the ground under the
+				# feet and list exactly that ground's jobs, each with the
+				# key this build would accept. The legend is parsed back
+				# out of `verb_legend` rather than rebuilt by the test,
+				# because a test that re-derived the list would pass for
+				# a legend that disagrees with the map it names.
+				if map_id() != area.id:
+					fails.append("the readout names %s while the world is %s"
+						% [map_id(), area.id])
 				else:
 					var shown := verb_legend().split(" ")
-					if shown.size() != here.verbs.size() * 2:
+					if shown.size() != area.verbs.size() * 2:
 						fails.append("%s's legend is not that ground's job list"
-								% here.id)
+							% area.id)
 					else:
-						for step in here.verbs.size():
-							var glyph := String(shown[step * 2])
-							var word := String(shown[step * 2 + 1])
-							if here.verbs[step] != word \
-									or not here.accepts(word) \
-									or _key_code(glyph) != int(
-											_key_of_verb.get(word, KEY_NONE)):
+						for slot in area.verbs.size():
+							var glyph := String(shown[slot * 2])
+							var word := String(shown[slot * 2 + 1])
+							var asked := int(_key_of_verb.get(word, KEY_NONE))
+							if area.verbs[slot] != word or not area.accepts(word) \
+								or glyph != _key_char(asked):
 								fails.append("%s's legend offers %s %s, which that ground does not do"
-										% [here.id, glyph, word])
+									% [area.id, glyph, word])
 								break
-			actor.position = pose_before
-			actor.facing_name = facing_before
-	# A trunk is not something you walk through, and the wood's floor is only
-	# a place because its edges are not: anything the walls layer draws as a
-	# tree inside the wood's own rect has to block the worker. The rect is
-	# `WOOD` plus one row above it, because tall art registers its tile one
-	# row above the base cell (`_stamp` writes from `cell - (0, rows - 1)`),
-	# and both rows are marked solid.
-	var trunks := 0
-	var wood_here := Rect2i(world.WOOD.position.x, world.WOOD.position.y - 1,
-			world.WOOD.size.x, world.WOOD.size.y + 1)
-	for stand in Grid.cells(wood_here):
-		if not world.tile_at("walls", stand).begins_with("tree"):
-			continue
-		trunks += 1
-		if world.open(stand):
-			fails.append("a trunk is walkable at %d,%d" % [stand.x, stand.y])
-	if trunks < 4:
-		fails.append("the wood has too few trunks to read as a wood")
-	actor.position = pose_wood
-	actor.facing_name = facing_wood
+			# And the way out of every door this ground declares: standing on
+			# this area's own door and walking the way it says that door opens
+			# has to land on the ground the portal names, standing on that place's
+			# own door. Asked of every area and every portal instead of one named
+			# pair, so a third area's doors are covered by the same walk, and a
+			# border that opened one way only strands the player on ground whose
+			# keys they cannot use - the complaint in the other direction.
+			for portal_cell_value in area.portals:
+				var here := Vector2i(int(portal_cell_value.x), int(portal_cell_value.y))
+				var portal: Dictionary = area.portals[portal_cell_value]
+				var onward := world.map_by_id(String(portal["to"]))
+				if onward == null:
+					fails.append("%s's door leads to a place that is not registered"
+						% area.id)
+					continue
+				var back_out := area.exit_dir_toward(onward.id)
+				var landed: Vector2i = portal["at"]
+				var back_steps := 0
+				actor.position = Grid.feet_px(here)
+				actor.turn_to(actor._facing_name(Vector2(back_out)))
+				while back_steps < 240 and world.current == area:
+					if world.transitioning():
+						world._process(1.0 / 60.0)
+						continue
+					back_steps += 1
+					actor._walk(Vector2(back_out) * Actor.SPEED / 60.0)
+				while world.transitioning():
+					world._process(1.0 / 60.0)
+				if world.current != onward:
+					fails.append("walking out of %s through %d,%d did not reach %s"
+						% [area.id, here.x, here.y, onward.id])
+				elif Grid.stand_cell(actor.position) != landed:
+					fails.append("walking out of %s did not end on %s's own door"
+						% [area.id, onward.id])
+
 	# `give_seed` is the hook a reaped plant will use when the seed-collecting
 	# pass lands, so the store has to move by exactly one: a harvest that
 	# quietly invents or destroys a seed is invisible on screen and wrong in

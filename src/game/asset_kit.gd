@@ -36,7 +36,22 @@ func build() -> void:
 	manifest = _read_json(MANIFEST_PATH)
 	var grid_cfg: Dictionary = manifest["grid"]
 	assert(int(grid_cfg["tile_size"]) == Grid.TILE, "manifest tile_size != Grid.TILE")
-	assert(int(grid_cfg["actor_cell"]) == Grid.ACTOR_CELL, "manifest actor_cell != Grid.ACTOR_CELL")
+	var cell_side := int(grid_cfg["actor_cell"])
+	assert(cell_side == Grid.ACTOR_CELL.x and Grid.ACTOR_CELL.x == Grid.ACTOR_CELL.y,
+		"manifest actor_cell != Grid.ACTOR_CELL")
+	# The screen's extent is derived from the viewport the manifest declares, so
+	# it is checked rather than trusted: the map is a whole number of tiles
+	# wide and one tile deeper than the screen is tall, which is what puts
+	# the last row's four pixels behind the bottom edge (see `Grid`'s note
+	# on a viewport that is deliberately not tile-aligned) and what the
+	# `mood/` proof image is sized against.
+	var view: Array = grid_cfg["base_viewport"]
+	assert(int(view[0]) == Grid.VIEW.x and int(view[1]) == Grid.VIEW.y,
+		"manifest base_viewport != Grid.VIEW")
+	assert(Grid.MAP_TILES.x * Grid.TILE == Grid.VIEW.x,
+		"the map is not a whole number of tiles wide")
+	assert(Grid.MAP_TILES.y * Grid.TILE > Grid.VIEW.y,
+		"the map is shallower than the screen it is drawn on")
 	for layer_value in manifest["layers"]:
 		var layer: Dictionary = layer_value
 		if layer.has("tiles"):

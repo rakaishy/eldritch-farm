@@ -43,6 +43,15 @@ var _idle: Array[Sprite2D] = [] # recycled sprites, hidden, kept out of the arra
 var _cells: PackedInt32Array = PackedInt32Array() # Grid.index of each plant's cell
 var _stage: PackedInt32Array = PackedInt32Array()
 var _kind: PackedInt32Array = PackedInt32Array()
+# Which place each plant stands in. Every map is authored in its own 0-based
+# grid, so (4,12) is a bed in the paddock and a cell between the trees in the
+# wood: a cell number cannot say where a plant is on its own. A plant that is
+# not in the place the player is standing in is not standing there at all - it
+# must not be aimed at, watered, grown, harvested or counted. The sprites are
+# children of this node, so switching their `visible` per record is what keeps
+# a border crossing free of pool churn.
+var _map_of: Array[String] = []
+var _home := "" # the place the game is currently standing in
 var _timers: PackedFloat32Array = PackedFloat32Array()
 var _thirst: PackedByteArray = PackedByteArray() # 1 = this stage still wants water
 var _by_stage: PackedInt32Array = PackedInt32Array()
@@ -103,11 +112,17 @@ func build(asset_kit: AssetKit, bed_list: Array, clock: DayNight) -> void:
 		var kind: int = _kind_by_sheet(String(bed["crop"]))
 		if kind < 0:
 			continue
+		# A bed belongs to the place that drew it. `main.gd` collects the beds of
+		# every map, and each entry names the map it came from, because a bed
+		# at (4,12) in the paddock and a bed at (4,12) somewhere else are two
+		# different pieces of ground.
+		var owner := String(bed.get("map", ""))
+		assert(not owner.is_empty(), "a bed names no map it belongs to")
 		for cell in Grid.cells(bed["rect"]):
 			# The authored field is already under cultivation: its plants arrive
 			# watered, on staggered timers, so the beds look mid-season on frame
 			# one. A plant the player sows has to be watered first.
-			_plant(cell, kind, true)
+			_plant(cell, kind, true, 0, owner)
 	_build_drops()
 
 
@@ -117,7 +132,10 @@ func build(asset_kit: AssetKit, bed_list: Array, clock: DayNight) -> void:
 # never sown at all. No seed leaves the store, because a wild plant is not
 # something the player spent a seed on - it is where the store's seeds come
 # FROM, which is what `gather` gives back.
-func plant_wild(cells: Array) -> void:
+func plant_wild(cells: Array, map_id: String = "") -> void:
+	var owner := map_id
+	if owner.is_empty():
+		owner = _home
 	var kinds: Array[int] = []
 	for index in species.size():
 		if bool(species[index].get("wild", false)):
@@ -133,7 +151,7 @@ func plant_wild(cells: Array) -> void:
 		var pick: int = Grid.index(cell)
 		var kind: int = kinds[pick % kinds.size()]
 		var stage: int = frames - 1 if pick % 3 != 1 else frames - 2
-		_plant(cell, kind, true, stage)
+		_plant(cell, kind, true, stage, owner)
 
 
 func species_count() -> int:
@@ -228,17 +246,48 @@ func has_item(name: String) -> bool:
 
 
 func plant_count() -> int:
-	return _stage.size()
+	# The stage/agent tables count one place at a time (see `bind_map`), so a
+	# map that stopped being planted shows up in the BENCH line instead of hiding
+	# in a total the player can no longer see.
+	var n := 0
+	for index in _stage.size():
+		if _map_of[index] == _home:
+			n += 1
+	return n
 
 
 func stage_counts() -> PackedInt32Array:
+	# The stage table is kept for the place the player is in (see `bind_map`
+	# and `_plant`), which is what lets the BENCH line print `stage=` for one
+	# screen without walking every record on every frame.
 	return _by_stage
 
 
+func bind_map(map_id: String) -> void:
+	# Called by `GameWorld` when the place changes - at startup and under the
+	# dark of every border crossing. Every plant record knows its own home, so
+	# this is one pass that shows the stand of the new place and hides the
+	# old one's, and rebuilds the per-stage table the counters read. Nodes are
+	# reused: a crossing moves visibility, never the pool.
+	if map_id == _home:
+		return
+	_home = map_id
+	_by_stage.fill(0)
+	for index in _stage.size():
+		var here := _map_of[index] == _home
+		var sprite: Sprite2D = _plants[index]
+		sprite.visible = here
+		if here:
+			_by_stage[_stage[index]] += 1
+
+
 func index_at(cell: Vector2i) -> int:
+	# Local cells repeat between maps, so the record has to match on the place
+	# as well as the number: the wood's (4,12) must never answer a verb aimed
+	# at the paddock's (4,12).
 	var wanted := Grid.index(cell)
 	for index in _cells.size():
-		if _cells[index] == wanted:
+		if _cells[index] == wanted and _map_of[index] == _home:
 			return index
 	return -1
 
@@ -372,7 +421,13 @@ func force_ripe(index: int) -> void:
 # grown. The beds arrive at stage 0 (they were sown this session, and a field
 # caught mid-season is what the staggered timers show); the wood's stand arrives
 # established, because nobody sowed those and they have already set seed.
-func _plant(cell: Vector2i, kind: int, pre_watered: bool, start_stage: int = 0) -> bool:
+func _plant(cell: Vector2i, kind: int, pre_watered: bool, start_stage: int = 0, map_id: String = "") -> bool:
+	var owner := map_id
+	if owner.is_empty():
+		# A plant with no place named is one the player just put in the ground
+		# they are standing in, which is the only place a verb can reach.
+		owner = _home
+	assert(not owner.is_empty(), "a plant is being put nowhere")
 	if _plants.size() >= MAX_PLANTS:
 		push_warning("plant pool exhausted; density needs a bigger pool")
 		return false
@@ -391,10 +446,14 @@ func _plant(cell: Vector2i, kind: int, pre_watered: bool, start_stage: int = 0) 
 	sprite.position = Grid.feet_px(cell)
 	sprite.rotation = 0.0
 	sprite.modulate = Color(1, 1, 1)
-	sprite.visible = true
+	# A plant in another place is not on this screen: hide it at the record,
+	# which is what `bind_map` below also does in one pass, so neither path
+	# can leave the other's plants visible.
+	sprite.visible = owner == _home
 	_plants.append(sprite)
 	var stage: int = clampi(start_stage, 0, frames - 1)
 	_cells.append(Grid.index(cell))
+	_map_of.append(owner)
 	_stage.append(stage)
 	_kind.append(kind)
 	# The sprite's frame index *is* the growth stage (see this file's header), so
@@ -403,7 +462,10 @@ func _plant(cell: Vector2i, kind: int, pre_watered: bool, start_stage: int = 0) 
 	# staggered start times: a field that germinates in lockstep looks mechanical
 	_timers.append(0.0 if not pre_watered else randf() * _spans[kind])
 	_thirst.append(0 if pre_watered else 1)
-	_by_stage[stage] += 1
+	if owner == _home:
+		# The stage table counts the place the player is in, so the BENCH line's
+		# `stage=` cannot be a total that mixes two screens.
+		_by_stage[stage] += 1
 	return true
 
 
@@ -418,7 +480,8 @@ func _take_sprite() -> Sprite2D:
 func _remove(index: int) -> void:
 	if not _alive(index):
 		return
-	_by_stage[_stage[index]] -= 1
+	if _map_of[index] == _home:
+		_by_stage[_stage[index]] -= 1
 	var sprite: Sprite2D = _plants[index]
 	sprite.visible = false
 	_idle.append(sprite)
@@ -429,6 +492,7 @@ func _remove(index: int) -> void:
 	var last := _stage.size() - 1
 	if index != last:
 		_cells[index] = _cells[last]
+		_map_of[index] = _map_of[last]
 		_stage[index] = _stage[last]
 		_kind[index] = _kind[last]
 		_timers[index] = _timers[last]
@@ -436,6 +500,7 @@ func _remove(index: int) -> void:
 	_plants[index] = _plants[last]
 	_plants.remove_at(last)
 	_cells.remove_at(last)
+	_map_of.remove_at(last)
 	_stage.remove_at(last)
 	_kind.remove_at(last)
 	_timers.remove_at(last)
@@ -523,6 +588,11 @@ func _process(delta: float) -> void:
 		var stage: int = _stage[index]
 		if stage >= frames - 1:
 			continue # harvest-ready until picked
+		# A plant on the other side of the border is not under this sky either:
+		# it keeps the stage it reached, exactly as a sleeping one does, and is
+	# not counted thirsty or asleep in a screen where it cannot be seen.
+		if _map_of[index] != _home:
+			continue
 		var kind: int = _kind[index]
 		# A day crop is asleep after dark and a night crop in the daylight; either
 		# way the timer does not move, so a plant keeps the stage it reached
