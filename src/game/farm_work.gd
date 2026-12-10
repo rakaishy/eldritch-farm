@@ -44,11 +44,19 @@ const KEY_UPROOT := KEY_SEMICOLON
 const KEY_GATHER := KEY_G
 # The context key. It is not a sixth verb and never enters `verb_legend`: it
 # presses whatever key the panel is offering right now, so the player can play
-# by watching the prompt instead of learning five letters. The panel keeps
-# printing the real key, and F only removes the translation step between it
-# and the hand - the offered key's own verb makes every outcome, cost and
-# refusal, so the context key cannot become a second rule.
+# by watching the prompt instead of learning five letters. The panel prints
+# this key, not the offered one: the prompt is the answer to "which key do I
+# press now", and there is exactly one of those - F - whatever job the ground
+# answers with. The offered key stays internal (`hint_key`), still named by the
+# legend and still pressed by the self-test, and F only removes the translation
+# step between the prompt and the hand - the offered key's own verb makes every
+# outcome, cost and refusal, so the context key cannot become a second rule.
 const KEY_CONTEXT := KEY_F
+# The character the panel prints for the context key. Godot's letter key codes
+# are ASCII, so `KEY_F` and `"F"` are the same fact twice; the build-time assert
+# below is what keeps them one fact, and a context key that stops being a letter
+# fails the run here instead of printing a glyph nobody can press.
+const CONTEXT_CHAR := "F"
 const REACH := 3 # how far down the row a press reaches
 const FLASK_CAP := 3
 # 4.7 has no `Vector2i.NONE`, and world cells are 0-based, so a negative pair
@@ -148,6 +156,8 @@ func build(asset_kit: AssetKit, world_ref: GameWorld, actor_ref: Actor,
 	# becoming a key two things answer to.
 	assert(not _seed_key.has(KEY_CONTEXT),
 		"the context key collides with a seed key")
+	assert(CONTEXT_CHAR.unicode_at(0) == KEY_CONTEXT,
+		"the context key is not the letter the panel prints for it")
 	_keys.append(KEY_CONTEXT)
 	_held.resize(_keys.size())
 	_build_cursor()
@@ -218,6 +228,11 @@ func _read_keys() -> void:
 
 
 func _press(key: int) -> void:
+	# `status_ok` belongs to THIS press: it is cleared here so the check below
+	# is an edge, not a memory. A refusal after a success must not replay the
+	# success's work pose, and a success must not be masked by the press before
+	# it - the field describes the last press and nothing else.
+	status_ok = false
 	if key == KEY_CONTEXT:
 		_press_context()
 		return
@@ -246,6 +261,24 @@ func _press(key: int) -> void:
 			_do_uproot()
 		KEY_GATHER:
 			_do_gather()
+	if status_ok and actor != null:
+		# The ground answered yes: the figure answers with the work pose. The
+		# shot is the figure's own one-shot, so a second landed verb while it
+		# plays does not restart it (see `Actor.play_work`).
+		actor.play_work()
+
+
+func review_work() -> void:
+	# The harness path for a still that asks to see the work pose: a headless
+	# run has no keyboard, so the pose a `work=1` capture wants is reached the
+	# way a press reaches it - the aim and the hint are computed, and where the
+	# panel offers a job the context key is pressed for real, through the same
+	# forwarder the F key takes. The shot then takes the same one-shot a landed
+	# verb takes, and a pose with nothing offered simply plays nothing.
+	_update_aim()
+	_update_hint()
+	if hint_on and _hint_code != KEY_NONE:
+		_press_context()
 
 
 func _press_context() -> void:
@@ -546,6 +579,14 @@ func _key_char(code: int) -> String:
 	return String(VERB_CHARS.get(code, ""))
 
 
+func context_glyph() -> String:
+	# What the hint panel draws in its glyph well: the context key, and nothing
+	# else. The panel answers "which key do I press now", and while the panel is
+	# offering a job there is exactly one answer - F - whatever job it is. Empty
+	# when nothing is offered, so a panel with no prompt has no glyph to draw.
+	return CONTEXT_CHAR if hint_on else ""
+
+
 func seed_key(kind: int) -> int:
 	if kind < 0 or kind >= _kind_key.size():
 		return KEY_NONE
@@ -816,6 +857,12 @@ func self_test() -> PackedStringArray:
 	_update_hint()
 	if not hint_on or hint_key != "J" or not hint_ok:
 		fails.append("the affordance did not offer to sow over open soil")
+	# The glyph the panel prints is the context key, whatever job is offered:
+	# the panel answers "which key do I press now", and while anything is
+	# offered there is exactly one answer - F - whatever job the ground does
+	# with it. The offered key stays internal, still named by the legend.
+	if hint_on and context_glyph() != CONTEXT_CHAR:
+		fails.append("the offered panel's glyph is not the context key")
 	var plants_before := field.plant_count()
 	var store_total_before := field.store_total()
 	var pouch_before := hand_count
@@ -826,6 +873,22 @@ func self_test() -> PackedStringArray:
 		fails.append("sowing did not spend the seed it was holding")
 	elif field.store_total() != store_total_before:
 		fails.append("sowing moved seeds somewhere the store does not count")
+	# The ground answered yes, so the figure answers with the work pose: the
+	# one-shot is armed by the press that landed it, runs to its settle and
+	# hands the figure back on its own. Pumped here rather than shown - a
+	# headless run holds no key, and a still draws frame 0 - and the frame it
+	# hands back is the walk sheet's idle frame, because the walk sheet is the
+	# resting state and the pose is the answer to an action, not a state.
+	if not actor.working():
+		fails.append("a landed verb did not arm the work pose")
+	var work_steps := 0
+	while actor.working() and work_steps < 60:
+		actor._physics_process(1.0 / 60.0)
+		work_steps += 1
+	if actor.working():
+		fails.append("the work pose never handed the figure back")
+	elif actor.hframes != kit.actor_frames or actor.frame % actor.hframes != 0:
+		fails.append("the figure came back on the wrong sheet or mid-stride")
 	# An empty pouch is the state the farm says no about. The panel has to ask
 	# for the number, not for J, and J has to be the press that changes nothing.
 	# Move one column along first: the cell just sowed is now a plant, and a
@@ -901,12 +964,20 @@ func self_test() -> PackedStringArray:
 	_update_hint()
 	if hint_on:
 		fails.append("the spawn pose offered a key the ground below it cannot work")
+	# With nothing offered there is no glyph to draw either: the panel hides,
+	# and a panel with no prompt has no key to print.
+	if not hint_on and context_glyph() != "":
+		fails.append("the hidden panel still offered a glyph")
 	var flask_ctx := flask
 	var store_ctx := field.store_total()
 	var pouch_ctx := hand_count
 	_press(KEY_CONTEXT)
 	if flask != flask_ctx or field.store_total() != store_ctx or hand_count != pouch_ctx:
 		fails.append("the context key spent something where the panel offered nothing")
+	# A refusal does not arm the work pose: the shot is the figure's answer to
+	# a verb that landed, and a press the ground turns down leaves it standing.
+	if actor.working():
+		fails.append("a refusal armed the work pose")
 	# --- the aim ray ------------------------------------------------------
 	# A verb has to land on the ground the worker is looking at, so the test
 	# stands the actor where a worker would stand and checks what the ray hits.
@@ -1264,6 +1335,11 @@ func self_test() -> PackedStringArray:
 				fails.append("the context key did not water the plant the panel offered water for")
 			elif flask != flask_offer - 1:
 				fails.append("the context key's watering did not cost the flask charge the water key charges")
+			elif not actor.working():
+				# F forwards to the offered key, so it forwards to the figure's
+				# answer too: the pose a landed verb plays, through the key that
+				# does not decide anything of its own.
+				fails.append("the context key's watering did not play the work pose")
 	# ---------- the places, one at a time -----------------------------------
 	# What the split promises the player, asked of every registered area in
 	# turn rather than of two named ones: the readout names the ground under
@@ -1413,6 +1489,11 @@ func self_test() -> PackedStringArray:
 		fails.append("a returned seed did not reach the store exactly once")
 	actor.position = pose_b
 	actor.facing_name = facing_b
+	# The context key's watering above armed the work pose, and the walk cycle
+	# below needs the figure standing on the walk sheet: hand it back here
+	# rather than waiting the shot out, because this block asserts the walk
+	# sheet's own frame bands and `end_work` is what restores them.
+	actor.end_work()
 	# --- the walk cycle ------------------------------------------------------
 	# A capture cannot show any of this: a headless run holds no key, so
 	# `_physics_process` always takes its idle branch, and every still frame draws

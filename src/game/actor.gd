@@ -20,6 +20,12 @@ var _anim_time := 0.0
 var _row_for: Dictionary = {} # facing name -> row index, from the manifest
 var _dir_row := 0
 var _frames := 1
+var _frame_px := Vector2i.ZERO
+var _walk_sheet: Texture2D = null
+var _work_sheet: Texture2D = null
+var _work_frames := 0
+var _working := false
+var _work_time := 0.0
 
 
 func configure(world_ref: GameWorld, sheet: Texture2D, frames: int, frame_px: Vector2i, row_dir: Array[String]) -> void:
@@ -28,6 +34,8 @@ func configure(world_ref: GameWorld, sheet: Texture2D, frames: int, frame_px: Ve
 	assert(frames > 1 and frame_px.x > 0 and frame_px.y > 0, "actor frames/frame_px must be real")
 	texture = sheet
 	_frames = frames
+	_frame_px = frame_px
+	_walk_sheet = sheet
 	hframes = frames
 	vframes = maxi(1, int(sheet.get_height() / frame_px.y))
 	for index in row_dir.size():
@@ -60,12 +68,20 @@ func _physics_process(delta: float) -> void:
 		return
 	var wanted := _read_input()
 	if wanted.length_squared() <= 0.0:
-		_anim_time = 0.0
-		frame = _dir_row * hframes
+		if _working:
+			# Standing still is not the end of the shot: the work pose runs to
+			# its settle and hands the figure back on its own.
+			_advance_work(delta)
+		else:
+			_anim_time = 0.0
+			frame = _dir_row * hframes
 		return
 	_face(wanted)
 	_walk(wanted * SPEED * delta)
-	_advance_anim(delta)
+	if _working:
+		_advance_work(delta)
+	else:
+		_advance_anim(delta)
 
 
 func _face(wanted: Vector2) -> void:
@@ -115,6 +131,63 @@ func row_names() -> Array:
 	# the gate iterate this instead of hardcoding a direction list, the same rule
 	# the loader follows for frame counts.
 	return _row_for.keys()
+
+
+func set_work_sheet(sheet: Texture2D, frames: int) -> void:
+	# The work pose is a second sheet over the same cell and the same rows: the
+	# figure answers a landed verb with it for one shot, then the walk sheet
+	# takes over again. Held apart from configure() so the resting state and the
+	# answer to an action are two declarations, not one overloaded argument.
+	assert(sheet != null, "work sheet missing")
+	assert(frames > 1, "work frames must be real")
+	_work_sheet = sheet
+	_work_frames = frames
+
+
+func play_work() -> void:
+	# A verb landed: play wind-up, strike and settle once. A second press while
+	# the shot is playing does not restart it - the pose is the answer to an
+	# action, and re-arming it on every press would turn a held key into a
+	# flicker instead of a motion.
+	if _work_sheet == null or _working:
+		return
+	_working = true
+	_work_time = 0.0
+	texture = _work_sheet
+	hframes = _work_frames
+	vframes = maxi(1, int(_work_sheet.get_height() / _frame_px.y))
+	frame = _dir_row * hframes
+
+
+func end_work() -> void:
+	# End the shot without waiting it out. The walk sheet is the resting state,
+	# and anything that needs the figure standing - the gate's walk-cycle block,
+	# a review still that asked for neither pose - asks for it here.
+	if not _working:
+		return
+	_working = false
+	texture = _walk_sheet
+	hframes = _frames
+	vframes = maxi(1, int(_walk_sheet.get_height() / _frame_px.y))
+	_anim_time = 0.0
+	frame = _dir_row * hframes
+
+
+func working() -> bool:
+	return _working
+
+
+func _advance_work(delta: float) -> void:
+	# Stepped, never interpolated, at the same rate the walk cycle runs: the
+	# shot is three frames long, so at 60 fps it lasts a little over a third of
+	# a second - long enough to read as a motion, short enough that a field of
+	# presses never leaves the figure mid-strike.
+	_work_time += delta
+	var step := int(_work_time * ANIM_FPS)
+	if step >= _work_frames:
+		end_work()
+		return
+	frame = _dir_row * hframes + step
 
 
 func lamp_glass() -> Vector2:

@@ -15,6 +15,7 @@ tools/run.sh --play --capture /abs/day.png --at 60 --phase 0.85   # real render
 tools/run.sh --play --capture /abs/a.png --at 60 --place 21,13 --facing up
 tools/run.sh --play --fullscreen --capture /abs/ui.png --at 90 --phase 0.1 --place 21,13 --facing up
 tools/run.sh --play --fullscreen --capture /abs/satchel.png --at 60 --inv   # with the satchel open
+tools/run.sh --play --fullscreen --capture /abs/work.png --at 10 --place 21,13 --facing up --work
 tools/run.sh --bench 40 --probe                        # layout probe, one line per area
 ```
 
@@ -30,7 +31,11 @@ where a capture needs a worker and points them at something: a headless run has
 no keyboard, so a shot that is meant to show the aim cursor has to say so. `--inv`
 opens the satchel overlay for the shot: a still never presses Tab, so a capture
 meant to show the inventory says so, through the same path (`FarmUI.set_open`) the
-toggle key takes and only when asked, so every other run never draws it. `--probe`
+toggle key takes and only when asked, so every other run never draws it. `--work`
+asks the shot to show the work pose: a still never presses a key, so a capture meant
+to show the figure answering a verb says so, through the same forwarder the F key
+takes (`FarmWork.review_work`), and the pose is the one-shot a landed verb takes —
+pair it with an `--at` inside the first third of a second. `--probe`
 (headless only, `tools/run.sh --bench 40 --probe`) prints one `PROBE-MAP` line per
 area before the `BENCH` line: that area's own door, gate, the direction its door
 opens, its `boundary_x`/`far_x`, its lamp count, how many beds, fallow cells and
@@ -527,15 +532,20 @@ layer. Nothing in `src/` names a species, a sheet, or a frame count.
   layer of the current area instead of copying the bed layout. One press per action
   (key-edge detection); `J/K/L/;G` are sow/water/reap/uproot/gather and the number
   keys (read from `manifest["seeds"]["hand_keys"]`, not hardcoded) pick the seed
-  in hand. The five verb keys live in one `_keys` table that both the press handler
-  and the panel's glyph read from, so a prompt naming `J` cannot name a key this
+  in hand. The five verb keys live in one `_keys` table that the press handler and
+  the readout's legend read from, so a legend naming `J` cannot name a key this
   build would not accept — asserted by `seed_key(day_kind)` round-tripping the
-  manifest string.
+  manifest string. The hint panel's glyph is a different fact: the context key,
+  whatever job is offered (the next bullet).
 - **`F` is the context key and `Tab`/`I` the satchel, both appended after the
   seed keys and apart from the verbs.** `KEY_CONTEXT` (`F`) is pushed onto `_keys`
   *last* and is deliberately not in `_key_of_verb`, so it answers to no job and
-  the legend never names it; `VERB_CHARS` is not extended either, which is why a
-  prompt never prints `F`. A build-time `assert(not _seed_key.has(KEY_CONTEXT))`
+  the legend never names it; `VERB_CHARS` is not extended either, so `F` names no
+  job. The panel's glyph well does print it, though: `context_glyph()` returns
+  `CONTEXT_CHAR` (`"F"`, build-time-asserted equal to `KEY_CONTEXT`) whenever a job
+  is offered and `""` when none is, so the panel answers "which key do I press now"
+  with one letter whatever the job while the offered key stays internal. A
+  build-time `assert(not _seed_key.has(KEY_CONTEXT))`
   fails if a manifest ever hands out `F` as a seed key, so the one key two things
   answer to is caught at load, not at play. `_press` forwards `F` to
   `_press_context()`, which runs the *same* `_press(_hint_code)` the offered key
@@ -1005,11 +1015,20 @@ submission only.
   answering the light differently. A test or a screenshot that stands
   somewhere else is testing a different verb.
 - The key glyph goes in the **well the plate draws** (panel-local x 12..46, y 22..60)
-  rather than in a box measured from a font, and that is measured: the glyph's ink
-  lands at panel x 23..31, y 35..45 for `J`, `K` and `;`, and the prompt's first
-  ink pixel is at panel **x=57** in every one — clear of the well. If a prompt
+  rather than in a box measured from a font, and that is measured: the glyph is now
+  the context key `F` whatever job is offered, its ink lands inside the well
+  (panel x 25..30, y 35..44 — the same box `J`/`K`/`;` filled), and the prompt's
+  first ink pixel is at panel **x=57** — clear of the well. If a prompt
   grows past the ring, resize the plates in the generator (`-size`) and the
   manifest (`px`) together; the same is true of the readout.
+- The work pose is a one-shot and is proven by the hand, not by a whole-cell AE.
+  `--work` at `--place 21,13 --facing up --phase 0.1` arms it through the same F
+  forwarder a landed verb takes; the actor's 96x96 cell (png `2080,1159` at the
+  fullscreen 3840x2160 mapping) across `--at 4,10,18,30` puts the working hand
+  **high** (wind-up), **low** (strike), **mid** (settle), then **gone** by frame 30
+  — back on the walk sheet's idle frame, because the shot hands the figure back on
+  its own. Consecutive frames differ (AE > 0 in that cell); the hand's column is the
+  working arm, the lamp stays in the near hand throughout.
 - Readout band rows are measured, not assumed: in a plate crop (`480x96+12+12`)
   the glyph ink lands at plate rows **11..23, 33..44, 53..62** (1-based) — a 20px
   pitch, 12-row bands — so a refusal line at rows ~72..85 clears the plate's
@@ -1084,9 +1103,13 @@ submission only.
 - The readout uses the theme's built-in font: glyph cores come back as pure
   `parchment`, edges as antialiased blends, so it is legible in a capture without
   being pixel-art type. A grid-exact bitmap font is not authored yet.
-- The character is a drawn figure now: 4 rows × 6 frames, every cell distinct,
-  palette-exact in the render (0 off-palette opaque pixels, 0 half-alpha edges).
-  What is still open is craft, not structure: no separate idle pose (standing
-  reuses stride frame 0), one pose per direction with no secondary action (no
+- The character is two drawn sheets now: the walk sheet (4 rows × 6 frames, the
+  resting state) and a work sheet (4 rows × 3 frames — wind-up, strike, settle —
+  the one-shot a landed verb plays), every cell distinct and palette-exact in the
+  render (0 off-palette opaque pixels, 0 half-alpha edges). The work shot steps at
+  the walk cycle's rate and hands the figure back on its own; a refusal never arms
+  it, and `--work` drives it through the same forwarder the F key takes. What is
+  still open is craft, not structure: no separate idle pose (standing reuses the
+  walk sheet's stride frame 0), one work pose shared by every verb (no per-verb
   watering or reaping frames), and no shading beyond the three-tone ramp the
-  palette allows. A real pass would draw those, not redraw the sheet's geometry.
+  palette allows. A real pass would draw those, not redraw the sheets' geometry.

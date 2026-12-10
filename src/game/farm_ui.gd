@@ -18,13 +18,18 @@ extends Node2D
 ## the field at 22,33,29 while the glyphs fell to 70,75,93, so the rules the
 ## player is being taught were unreadable at exactly the moment they mattered.
 ##
-## The hint panel is not a second rule engine. It prints `FarmWork.hint_key`,
+## The hint panel is not a second rule engine. It prints `FarmWork.context_glyph()`,
 ## `hint_text` and `hint_tint`, which FarmWork computes from the same `_find_aim()`
 ## and the same `can_sow`/`ripe`/`awake`/`needs_water` calls its verbs make. The
 ## panel's only job is to draw those three values, which is why the prompt and the
-## key can never disagree with what the key actually does. The overlay is the
-## same kind of mirror: it prints the store, the pouch, the flask and the basket
-## that FarmWork and CropField already keep, and adds no rule of its own.
+## key can never disagree with what the key actually does. The glyph is the
+## context key, never the offered verb's own key: the panel answers "which key do
+## I press now", and while anything is offered that answer is one letter - F -
+## whatever job the ground does with it. The offered key stays internal and the
+## legend still names it, so a player who wants the five-letter version can read
+## it there. The overlay is the same kind of mirror: it prints the store, the
+## pouch, the flask and the basket that FarmWork and CropField already keep, and
+## adds no rule of its own.
 ##
 ## Positions are authored, not measured at runtime: the plates carry a key well
 ## and a rule line at fixed pixels, so the glyph cell and the text start come
@@ -425,6 +430,17 @@ func self_test() -> PackedStringArray:
 		if _ov_basket[index].text != want:
 			fails.append("basket row %d reads '%s', the basket holds '%s'"
 				% [index, _ov_basket[index].text, want])
+	# The hint panel's glyph is the context key and nothing else: the panel
+	# answers "which key do I press now", and while a job is offered that
+	# answer is one letter whatever the job. Read back off the live node the
+	# way the overlay's numbers are - the panel draws what FarmWork holds, and
+	# the farm check above left both a pose and a hint state to read.
+	_update_hint()
+	if _work.hint_on:
+		if _key.text != _work.context_glyph() or not _key.visible:
+			fails.append("the hint panel does not draw the context key FarmWork offers")
+	elif _hint_plate.visible:
+		fails.append("a panel with nothing offered still drew a glyph")
 	# Closed again: the toggle is a toggle, and a satchel that only ever opens
 	# is not one.
 	set_open(false)
@@ -486,9 +502,9 @@ func _update_hint() -> void:
 		_hint_plate.texture = plate_texture
 		_shown_tint = _work.hint_tint
 	_hint_plate.visible = true
-	if _work.hint_key != _shown_key:
-		_key.text = _work.hint_key
-		_shown_key = _work.hint_key
+	if _work.context_glyph() != _shown_key:
+		_key.text = _work.context_glyph()
+		_shown_key = _work.context_glyph()
 	if _work.hint_text != _shown_prompt:
 		_prompt.text = _work.hint_text
 		_shown_prompt = _work.hint_text

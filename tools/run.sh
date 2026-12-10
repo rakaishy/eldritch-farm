@@ -15,6 +15,10 @@
 #     `--inv` opens the satchel overlay for the shot: a still never presses Tab,
 #     so a capture meant to show the inventory says so, through the same path
 #     the toggle key takes.
+#     `--work` asks the shot to show the work pose: a still never presses a key,
+#     so a capture meant to show the figure answering a verb says so, through
+#     the same forwarder the F key takes - and the pose is the one-shot a landed
+#     verb takes, so pair it with an `--at` inside the first third of a second.
 #     `--fullscreen` asks for the whole display instead of the 960x540 base window:
 #     this box's compositor shrinks a 960x540 request to 456x494 (below the base,
 #     which the capture tool refuses), while fullscreen comes back 3840x2160 with
@@ -56,6 +60,7 @@ PLACE=""
 FACING=""
 WALK=""
 INV=0
+WORK=0
 PROBE=0
 FULLSCREEN=0
 PLAY=0
@@ -73,9 +78,10 @@ while [[ $# -gt 0 ]]; do
 		--facing) FACING="$2"; shift 2 ;;
 		--walk) WALK="$2"; shift 2 ;;
 		--inv) INV=1; shift ;;
+		--work) WORK=1; shift ;;
 		--probe) PROBE=1; shift ;;
 		--fullscreen) FULLSCREEN=1; shift ;;
-		-h | --help) sed -n '2,38p' "$0"; exit 0 ;;
+		-h | --help) sed -n '2,46p' "$0"; exit 0 ;;
 		*) echo "unknown option: $1" >&2; exit 2 ;;
 	esac
 done
@@ -116,6 +122,9 @@ if [[ -n "$WALK" ]]; then
 fi
 if [[ "$INV" == 1 ]]; then
 	USER_ARGS+=("inv=1")
+fi
+if [[ "$WORK" == 1 ]]; then
+	USER_ARGS+=("work=1")
 fi
 if [[ "$PROBE" == 1 ]]; then
 	# Only ever a headless run: the probe reads what a map authored, not pixels.

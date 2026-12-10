@@ -1033,6 +1033,137 @@ read -r SW SH < <(magick identify -format "%w %h" "$SB/characters/_rows.png")
 mv "$SB/characters/_rows.png" "$SB/characters/walk_${FRAMES}f_${SW}x${SH}.png"
 rm -f "$SB"/characters/row_*.png
 
+# ---------- actor work poses: 4 facing rows x 3 frames, one shot per verb ----------
+# The walk sheet says how the figure moves; this says what it does with its
+# hands. A landed verb plays wind-up, strike and settle once, and the walk
+# sheet takes over again - the pose is the answer to an action, so it is a
+# one-shot, not a state the figure sits in. The lamp stays in the near hand
+# exactly where the walk sheet holds it; the working arm is the other one, so
+# the two sheets read as the same worker rather than two figures.
+#
+# Same rules as figure(): rectangles and `oval` only (a curve antialiases in
+# this build and the sheet would grow a soft halo over the grass), and the
+# sheet name is read back from the real file so the manifest's geometry claim
+# cannot drift from the pixels.
+WF=3
+W_BOB=(-1 2 0) # rise into the wind-up, drop through the strike, settle level
+
+work_figure() { # $1 row, $2 frame (0 wind-up, 1 strike, 2 settle)
+  local row="$1" f="$2" out bob
+  out="$SB/characters/w_${row}_f${f}.png"
+  bob=${W_BOB[f]}
+  local -a a=( -size "${CELL}x${CELL}" xc:none )
+  # The shadow stays pinned at the baseline while the body works over it.
+  a+=( -fill "$C_ink" -draw "rectangle 26,94 70,94" )
+  # Legs together: the figure stands its ground while it works, which is also
+  # what keeps the pose distinct from every frame of the walk cycle.
+  case "$row" in
+    down | up)
+      a+=( -fill "$C_body_dark" -draw "rectangle 36,74 44,93 rectangle 52,74 60,93" )
+      a+=( -fill "$C_body" -draw "rectangle 36,$((28 + bob)) 60,$((31 + bob)) rectangle 32,$((32 + bob)) 64,73" )
+      a+=( -fill "$C_body_dark" -draw "rectangle 32,71 64,73" )
+      a+=( -fill "$C_skin" -draw "$(oval 48 "$((20 + bob))" 11 12)" )
+      ;;
+    right)
+      a+=( -fill "$C_body_dark" -draw "rectangle 44,74 52,93 rectangle 48,74 56,93" )
+      a+=( -fill "$C_body" -draw "rectangle 38,$((28 + bob)) 58,$((31 + bob)) rectangle 36,$((32 + bob)) 60,73" )
+      a+=( -fill "$C_body_dark" -draw "rectangle 36,71 60,73" )
+      a+=( -fill "$C_skin" -draw "$(oval 48 "$((20 + bob))" 10 12)" )
+      ;;
+  esac
+  # Head, hat and apron: the same drawing the walk sheet makes of the same
+  # facing, so the two sheets agree about who the worker is.
+  case "$row" in
+    down)
+      a+=( -fill "$C_ink" -draw "rectangle 41,$((8 + bob)) 55,$((9 + bob)) rectangle 39,$((10 + bob)) 57,$((13 + bob)) rectangle 38,$((14 + bob)) 58,$((16 + bob))" )
+      a+=( -fill "$C_ink" -draw "rectangle 42,$((17 + bob)) 44,$((19 + bob)) rectangle 51,$((17 + bob)) 53,$((19 + bob))" )
+      a+=( -fill "$C_apron" -draw "rectangle 42,$((33 + bob)) 45,$((39 + bob)) rectangle 50,$((33 + bob)) 53,$((39 + bob)) rectangle 40,$((40 + bob)) 56,64" )
+      a+=( -fill "$C_apron_dark" -draw "rectangle 40,$((40 + bob)) 56,$((41 + bob)) rectangle 40,$((62 + bob)) 56,64" )
+      ;;
+    up)
+      a+=( -fill "$C_ink" -draw "$(oval 48 "$((20 + bob))" 12 13) rectangle 36,$((30 + bob)) 60,$((32 + bob))" )
+      a+=( -fill "$C_apron" -draw "rectangle 38,$((33 + bob)) 41,46 rectangle 54,$((33 + bob)) 57,46 rectangle 34,$((46 + bob)) 62,$((49 + bob))" )
+      a+=( -fill "$C_apron_dark" -draw "rectangle 34,$((49 + bob)) 62,$((49 + bob)) rectangle 46,$((46 + bob)) 49,$((48 + bob))" )
+      ;;
+    right)
+      a+=( -fill "$C_ink" -draw "rectangle 41,$((8 + bob)) 55,$((9 + bob)) rectangle 39,$((10 + bob)) 57,$((13 + bob)) rectangle 38,$((14 + bob)) 62,$((16 + bob))" )
+      a+=( -fill "$C_ink" -draw "rectangle 54,$((17 + bob)) 56,$((19 + bob))" )
+      a+=( -fill "$C_apron" -draw "rectangle 51,$((40 + bob)) 59,64" )
+      a+=( -fill "$C_apron_dark" -draw "rectangle 51,$((62 + bob)) 59,64" )
+      ;;
+  esac
+  # The working arm: the one the lamp is not in. Wind-up carries it above the
+  # shoulder, the strike brings it down past the hip, the settle holds it
+  # halfway - three heights, so the one-shot reads as a motion and not as a
+  # pose swapped twice.
+  case "$row" in
+    down | up)
+      case "$f" in
+        0) a+=( -fill "$C_body" -draw "rectangle 26,$((24 + bob)) 31,$((38 + bob))" )
+           a+=( -fill "$C_skin" -draw "rectangle 25,$((20 + bob)) 31,$((25 + bob))" ) ;;
+        1) a+=( -fill "$C_body" -draw "rectangle 24,$((48 + bob)) 31,$((60 + bob))" )
+           a+=( -fill "$C_skin" -draw "rectangle 22,$((58 + bob)) 28,$((63 + bob))" ) ;;
+        2) a+=( -fill "$C_body" -draw "rectangle 25,$((36 + bob)) 31,$((50 + bob))" )
+           a+=( -fill "$C_skin" -draw "rectangle 24,$((48 + bob)) 30,$((53 + bob))" ) ;;
+      esac
+      ;;
+    right)
+      case "$f" in
+        0) a+=( -fill "$C_body" -draw "rectangle 28,$((22 + bob)) 34,$((38 + bob))" )
+           a+=( -fill "$C_skin" -draw "rectangle 27,$((18 + bob)) 33,$((23 + bob))" ) ;;
+        1) a+=( -fill "$C_body" -draw "rectangle 26,$((46 + bob)) 33,$((58 + bob))" )
+           a+=( -fill "$C_skin" -draw "rectangle 24,$((56 + bob)) 30,$((61 + bob))" ) ;;
+        2) a+=( -fill "$C_body" -draw "rectangle 27,$((34 + bob)) 34,$((48 + bob))" )
+           a+=( -fill "$C_skin" -draw "rectangle 26,$((46 + bob)) 32,$((51 + bob))" ) ;;
+      esac
+      ;;
+  esac
+  # The lamp: the same arm the walk sheet holds, in the same place, so the
+  # figure is carrying it through the strike rather than setting it down.
+  case "$row" in
+    down | up)
+      a+=( -fill "$C_body" -draw "rectangle 62,$((34 + bob)) 67,$((50 + bob))" )
+      a+=( -fill "$C_apron" -draw "rectangle 61,$((50 + bob)) 68,$((52 + bob))" )
+      a+=( -fill "$C_skin" -draw "rectangle 62,$((52 + bob)) 67,$((55 + bob))" )
+      a+=( -fill "$C_body_dark" -draw "rectangle 61,$((55 + bob)) 69,$((56 + bob)) rectangle 61,$((64 + bob)) 69,$((65 + bob))" )
+      a+=( -fill "$C_lamp" -draw "rectangle 62,$((57 + bob)) 68,$((63 + bob))" )
+      ;;
+    right)
+      a+=( -fill "$C_body" -draw "rectangle 54,$((34 + bob)) 60,$((50 + bob))" )
+      a+=( -fill "$C_apron" -draw "rectangle 53,$((50 + bob)) 61,$((52 + bob))" )
+      a+=( -fill "$C_skin" -draw "rectangle 56,$((52 + bob)) 63,$((55 + bob))" )
+      a+=( -fill "$C_body_dark" -draw "rectangle 60,$((55 + bob)) 70,$((56 + bob)) rectangle 60,$((64 + bob)) 70,$((65 + bob))" )
+      a+=( -fill "$C_lamp" -draw "rectangle 61,$((57 + bob)) 69,$((63 + bob))" )
+      ;;
+  esac
+  magick "${a[@]}" "$out"
+}
+
+for row in down up right; do
+  for f in $(seq 0 $((WF - 1))); do work_figure "$row" "$f"; done
+  # The same rule the walk cycle is held to: three frames of one row must be
+  # three pictures. A repeated frame here would read as the strike sticking.
+  seen=""
+  for f in $(seq 0 $((WF - 1))); do
+    hash=$(md5sum < "$SB/characters/w_${row}_f${f}.png" | cut -c1-12)
+    case " $seen " in *" $hash "*)
+      echo "work cycle FAILED: the $row row repeats a frame (f$f)"
+      exit 1
+      ;;
+    esac
+    seen="$seen $hash"
+  done
+  magick "$SB"/characters/w_"${row}"_f?.png +append "$SB/characters/w_row_${row}.png"
+  rm -f "$SB"/characters/w_"${row}"_f?.png
+done
+magick "$SB/characters/w_row_right.png" -flop "$SB/characters/w_row_left.png"
+magick "$SB"/characters/w_row_down.png "$SB"/characters/w_row_up.png \
+  "$SB"/characters/w_row_right.png "$SB"/characters/w_row_left.png -append \
+  "$SB/characters/_wrows.png"
+read -r WSW WSH < <(magick identify -format "%w %h" "$SB/characters/_wrows.png")
+mv "$SB/characters/_wrows.png" "$SB/characters/work_${WF}f_${WSW}x${WSH}.png"
+rm -f "$SB"/characters/w_row_*.png
+
 # ---------- packed sheets (montage guarantees grid-exact packing) ----------
 if command -v montage >/dev/null 2>&1; then
 # Sheets are named from their REAL output geometry, so the importer can trust
@@ -1270,10 +1401,14 @@ cat > "$SB/manifest.json" <<JSON
     "note": "the store the player sows from, one sack icon per species in the order of layers[crops].species: sowing costs a seed from that species' stock, and the number keys are read from hand_keys rather than assumed, so the inventory panel, FarmWork's edge detection and this string have one source. The sack is identical in every icon and only the seeds at its mouth change colour, in that species' seed_colour; the check proves that colour is also present in the species' own ripe frame, which is what makes an inventory row teach the player which seed it is. pouch_cap mirrors the flask's cap: a seed pouch is a container of the same size, and a spent one is a state the farm says no about."
   },
   "characters": [
-    { "name": "walk_${FRAMES}f_${SW}x${SH}", "dir": "characters", "frames": ${FRAMES}, "rows": ${#ROWS[@]},
+    { "name": "walk_${FRAMES}f_${SW}x${SH}", "dir": "characters", "anim": "walk", "frames": ${FRAMES}, "rows": ${#ROWS[@]},
       "row_dir": ${row_json}, "frame_px": [${CELL}, ${CELL}], "frame": "walk 0..5, one row per facing",
       "row_note": "row index comes from row_dir order; code maps a movement direction to a name, never to a number",
-      "note": "left is mirrored from right in the art only, so the code never flips twice" }
+      "note": "left is mirrored from right in the art only, so the code never flips twice" },
+    { "name": "work_${WF}f_${WSW}x${WSH}", "dir": "characters", "anim": "work", "frames": ${WF}, "rows": ${#ROWS[@]},
+      "row_dir": ${row_json}, "frame_px": [${CELL}, ${CELL}], "frame": "work 0..2: wind-up, strike, settle - the one-shot a landed verb plays",
+      "row_note": "same rows and same cell as the walk sheet, so the facing the figure works in is the facing it was standing in",
+      "note": "the lamp stays in the near hand exactly where the walk sheet holds it; the working arm is the other one, so the two sheets read as the same worker. One shot per verb, then the walk sheet takes over again - the pose answers an action, it is not a state the figure sits in" }
   ],
   "light": { "texture": "light_glow_128x128", "tint": "lantern_amber" },
   "fx": [ "light_glow_128x128", "cursor_32x32" ],

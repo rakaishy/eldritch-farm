@@ -19,6 +19,11 @@ var actor_frames := 0
 var actor_rows := 0
 var actor_frame_px := Vector2i.ZERO
 var actor_row_dir: Array[String] = [] # row index -> facing name
+# The work pose is a second sheet over the same cell and the same rows: the
+# figure answers a landed verb with it for one shot. Kept apart from the walk
+# sheet's fields so the two can never be swapped by accident.
+var actor_work_sheet: Texture2D = null
+var actor_work_frames := 0
 var light_glow: Texture2D = null
 var light_tint: Color = Color(1, 1, 1) # tint comes from a palette name
 var ui_panel: Texture2D = null # the readout plate; name and size from manifest["ui"]
@@ -68,7 +73,10 @@ func build() -> void:
 func _build_characters() -> void:
 	# Frame counts and facing order are data: the walk sheet grew to 4 rows without
 	# the animation code needing an edit, and the row an input maps to comes from
-	# row_dir, never from a hardcoded index.
+	# row_dir, never from a hardcoded index. The `anim` tag says which sheet is
+	# which: the walk sheet is the resting state, the work sheet is the one-shot
+	# a landed verb plays, and neither is found by counting entries.
+	var work_px := Vector2i.ZERO
 	for config_value in manifest["characters"]:
 		var config: Dictionary = config_value
 		var sheet: Texture2D = load("res://assets/%s/%s.png" % [String(config["dir"]), String(config["name"])])
@@ -79,7 +87,8 @@ func _build_characters() -> void:
 		assert(sheet.get_width() == frames * int(frame_px[0]) \
 			and sheet.get_height() == rows * int(frame_px[1]),
 			"character sheet geometry != frames/rows * frame_px: " + String(config["name"]))
-		if actor_sheet == null:
+		var anim := String(config.get("anim", "walk"))
+		if anim == "walk":
 			actor_sheet = sheet
 			actor_frames = frames
 			actor_rows = rows
@@ -88,6 +97,19 @@ func _build_characters() -> void:
 			for row_value in config["row_dir"]:
 				actor_row_dir.append(String(row_value))
 			assert(actor_row_dir.size() == rows, "row_dir count != rows: " + String(config["name"]))
+		elif anim == "work":
+			actor_work_sheet = sheet
+			actor_work_frames = frames
+			work_px = Vector2i(int(frame_px[0]), int(frame_px[1]))
+		else:
+			assert(false, "unknown character anim: " + anim)
+	assert(actor_sheet != null, "manifest declares no walk sheet")
+	assert(actor_work_sheet != null, "manifest declares no work sheet")
+	# The work sheet draws over the same cell as the walk sheet: the pose a verb
+	# plays has to be the pose the figure was standing in, or the strike lands on
+	# the wrong side of the body. Compared after the loop so the two entries may
+	# be declared in either order.
+	assert(work_px == actor_frame_px, "work sheet cell != walk sheet cell")
 
 
 func palette_hex(name: String) -> String:

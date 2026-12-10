@@ -37,10 +37,14 @@
     "note": "the store the player sows from, one sack icon per species in the order of layers[crops].species: sowing costs a seed from that species' stock, and the number keys are read from hand_keys rather than assumed, so the inventory panel, FarmWork's edge detection and this string have one source. The sack is identical in every icon and only the seeds at its mouth change colour, in that species' seed_colour; the check proves that colour is also present in the species' own ripe frame, which is what makes an inventory row teach the player which seed it is. pouch_cap mirrors the flask's cap: a seed pouch is a container of the same size, and a spent one is a state the farm says no about."
   },
   "characters": [
-    { "name": "walk_6f_576x384", "dir": "characters", "frames": 6, "rows": 4,
+    { "name": "walk_6f_576x384", "dir": "characters", "anim": "walk", "frames": 6, "rows": 4,
       "row_dir": [ "down", "up", "right", "left" ], "frame_px": [96, 96], "frame": "walk 0..5, one row per facing",
       "row_note": "row index comes from row_dir order; code maps a movement direction to a name, never to a number",
-      "note": "left is mirrored from right in the art only, so the code never flips twice" }
+      "note": "left is mirrored from right in the art only, so the code never flips twice" },
+    { "name": "work_3f_288x384", "dir": "characters", "anim": "work", "frames": 3, "rows": 4,
+      "row_dir": [ "down", "up", "right", "left" ], "frame_px": [96, 96], "frame": "work 0..2: wind-up, strike, settle - the one-shot a landed verb plays",
+      "row_note": "same rows and same cell as the walk sheet, so the facing the figure works in is the facing it was standing in",
+      "note": "the lamp stays in the near hand exactly where the walk sheet holds it; the working arm is the other one, so the two sheets read as the same worker. One shot per verb, then the walk sheet takes over again - the pose answers an action, it is not a state the figure sits in" }
   ],
   "light": { "texture": "light_glow_128x128", "tint": "lantern_amber" },
   "fx": [ "light_glow_128x128", "cursor_32x32" ],

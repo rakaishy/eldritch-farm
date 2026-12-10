@@ -85,6 +85,7 @@ func _ready() -> void:
 	actor.name = "Player"
 	stage.add_child(actor)
 	actor.configure(world, kit.actor_sheet, kit.actor_frames, kit.actor_frame_px, kit.actor_row_dir)
+	actor.set_work_sheet(kit.actor_work_sheet, kit.actor_work_frames)
 	# Art review needs to see the verbs: a headless run has no keyboard, so a
 	# capture can be told where to stand and which way to look. `place=` is
 	# grid cells, `facing=` takes a row name from the manifest.
@@ -191,6 +192,18 @@ func _ready() -> void:
 	if not inv.is_empty():
 		assert(inv == "1", "inv= expects 1")
 		farm_ui.set_open(true)
+
+	# `work=1` asks the run to show the work pose: a still never presses a key,
+	# so a capture meant to show the figure answering a verb has to say so, the
+	# way `place=` says where to stand and `inv=` says to open the satchel. It
+	# goes through the same forwarder the F key takes - aim, hint, offered key -
+	# so the shot is the one-shot a landed verb takes, and a pose with nothing
+	# offered simply plays nothing. It is asked after the pouch is filled, so
+	# the offered job is one the run can actually land.
+	var work_shot := _arg_value("work")
+	if not work_shot.is_empty():
+		assert(work_shot == "1", "work= expects 1")
+		work.review_work()
 
 	_bench_limit = int(_arg_value("bench"))
 	if not _arg_value("capture").is_empty() or not _arg_value("stem").is_empty():
