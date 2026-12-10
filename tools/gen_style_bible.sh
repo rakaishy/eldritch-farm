@@ -1198,6 +1198,24 @@ magick -size 24x24 xc:none -fill "$(get bone)" \
   -draw "rectangle 2,2 4,2 rectangle 19,2 21,2 rectangle 2,21 4,21 rectangle 19,21 21,21" \
   "$SB/ui/hand_ring_24x24.png"
 
+# The overlay is the inventory opened whole, on the plate Tab/I puts over the
+# field: the same five sacks and counts as the always-on panel, plus the flask
+# and the basket - everything the run produces. Sized from the same measured
+# label metrics the other plates were: a title line, the icon row with its
+# counts, a rule at row 76, the pouch and flask lines, a rule at row 132, and
+# six basket rows on a 20px pitch - three day-crop heads and the three night
+# items are every name a yield can carry, so the row list is the whole basket
+# and never needs scrolling. The width stays the 216px the prompt lines were
+# measured against; the height is the six rows plus the padding the other
+# plates carry. If a basket name grows past the count column, resize here and
+# overlay_px together.
+magick -size 216x264 xc:"$(get stone_mid)" \
+  -fill "$(get night_base)" -draw "rectangle 1,1 214,262" \
+  -fill "$(get ink)" -draw "rectangle 2,2 213,261" \
+  -fill "$(get stone_mid)" -draw "rectangle 8,76 207,76" \
+  -fill "$(get stone_mid)" -draw "rectangle 8,132 207,132" \
+  "$SB/ui/inv_overlay_216x264.png"
+
 # ---------- import manifest: drives the TileMapLayer setup in code ----------
 # The colour table is embedded from the same P array the art is drawn with, so
 # game code reads names ("lantern_amber"), never hex literals, and the table
@@ -1261,10 +1279,11 @@ cat > "$SB/manifest.json" <<JSON
   "fx": [ "light_glow_128x128", "cursor_32x32" ],
   "ui": { "panel": "hud_panel_480x96", "px": [480, 96],
     "inv_panel": "inv_panel_216x100", "inv_px": [216, 100],
+    "overlay": "inv_overlay_216x264", "overlay_px": [216, 264],
     "hint_panels": { "harvest_gold": "hint_panel_harvest_gold_216x100", "rust_red": "hint_panel_rust_red_216x100" },
     "hint_px": [216, 100],
     "hand_ring": "hand_ring_24x24", "hand_px": [24, 24],
-    "frame": "plates for the readout, the inventory and the affordance hint; px is the size each was drawn at, and the game draws them at 1:1 only",
+    "frame": "plates for the readout, the inventory (always-on panel and the opened overlay), and the affordance hint; px is the size each was drawn at, and the game draws them at 1:1 only",
     "note": "the text plate is opaque ink so the canvas grade cannot dim the readout with the field behind it; sized from the measured label metrics for the four lines the readout can print, including the refusal line, so it is never stretched and never clips a line" }
 }
 JSON
@@ -1333,7 +1352,7 @@ check("ui", manifest["ui"]["panel"])
 # hint plates get a colour claim checked against their own pixels as well as an
 # existence one.
 ui_cfg = manifest["ui"]
-for extra in ("inv_panel", "hand_ring"):
+for extra in ("inv_panel", "hand_ring", "overlay"):
     check("ui", ui_cfg[extra])
 for plate_name in ui_cfg["hint_panels"].values():
     check("ui", plate_name)

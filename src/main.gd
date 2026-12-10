@@ -180,6 +180,18 @@ func _ready() -> void:
 	# filled through the same `pick_seed()` a number key goes through.
 	_fill_pouch()
 
+	# `inv=1` opens the satchel for a capture: a still run has no keyboard, so a
+	# shot meant to show the inventory has to say so, the way `place=` says where
+	# to stand and `facing=` which way to look. It opens through the same path
+	# the Tab/I toggle takes, so the capture shows what a player pressing the key
+	# would see - and only when asked, so every other run never draws it. It is
+	# asked after the pouch is filled, so the first drawn state is the filled one
+	# rather than the empty one a frame later corrects.
+	var inv := _arg_value("inv")
+	if not inv.is_empty():
+		assert(inv == "1", "inv= expects 1")
+		farm_ui.set_open(true)
+
 	_bench_limit = int(_arg_value("bench"))
 	if not _arg_value("capture").is_empty() or not _arg_value("stem").is_empty():
 		add_screenshot_tool()
@@ -278,6 +290,15 @@ func _process(_delta: float) -> void:
 		print("TEST sown watered reaped uprooted ok")
 	else:
 		print("ERROR: farm self-test failed: " + " | ".join(failures))
+	# The satchel runs after the farm rules, because its basket rows mirror the
+	# harvest the farm check just made: a menu that states no rule still has to
+	# state the numbers true, and the way to know that is to read them back off
+	# the live nodes - the same way the farm rules are read back off the plants.
+	var ui_failures := farm_ui.self_test()
+	if ui_failures.is_empty():
+		print("TEST satchel mirrors store pouch flask basket ok")
+	else:
+		print("ERROR: satchel self-test failed: " + " | ".join(ui_failures))
 	get_tree().quit()
 
 

@@ -12,6 +12,9 @@
 #     screen (`place= is off the wood screen` is a farmstead coordinate), and
 #     `--walk door` holds the direction that area's portal data says its door
 #     opens, then lets go once the far side is the world.
+#     `--inv` opens the satchel overlay for the shot: a still never presses Tab,
+#     so a capture meant to show the inventory says so, through the same path
+#     the toggle key takes.
 #     `--fullscreen` asks for the whole display instead of the 960x540 base window:
 #     this box's compositor shrinks a 960x540 request to 456x494 (below the base,
 #     which the capture tool refuses), while fullscreen comes back 3840x2160 with
@@ -52,6 +55,7 @@ MAP=""
 PLACE=""
 FACING=""
 WALK=""
+INV=0
 PROBE=0
 FULLSCREEN=0
 PLAY=0
@@ -68,6 +72,7 @@ while [[ $# -gt 0 ]]; do
 		--place) PLACE="$2"; shift 2 ;;
 		--facing) FACING="$2"; shift 2 ;;
 		--walk) WALK="$2"; shift 2 ;;
+		--inv) INV=1; shift ;;
 		--probe) PROBE=1; shift ;;
 		--fullscreen) FULLSCREEN=1; shift ;;
 		-h | --help) sed -n '2,38p' "$0"; exit 0 ;;
@@ -108,6 +113,9 @@ if [[ -n "$FACING" ]]; then
 fi
 if [[ -n "$WALK" ]]; then
 	USER_ARGS+=("walk=$WALK")
+fi
+if [[ "$INV" == 1 ]]; then
+	USER_ARGS+=("inv=1")
 fi
 if [[ "$PROBE" == 1 ]]; then
 	# Only ever a headless run: the probe reads what a map authored, not pixels.

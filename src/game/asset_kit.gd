@@ -27,6 +27,7 @@ var ui_panel: Texture2D = null # the readout plate; name and size from manifest[
 # inventory panel is only allowed to show a seed that has an icon behind it, which
 # is what makes "one row per species" a data property rather than a layout claim.
 var ui_inv_panel: Texture2D = null
+var ui_overlay_panel: Texture2D = null # the inventory opened whole, on Tab/I
 var ui_hint_panel: Dictionary = {} # palette colour name -> plate for that answer
 var ui_hand_ring: Texture2D = null # drawn over the icon the pouch is holding
 var seed_icons: Dictionary = {} # species id -> sack icon
@@ -176,6 +177,11 @@ func _build_ui() -> void:
 	var ui_cfg: Dictionary = manifest["ui"]
 	ui_panel = _load_plate(ui_cfg, "panel", "px")
 	ui_inv_panel = _load_plate(ui_cfg, "inv_panel", "inv_px")
+	# The overlay is the same inventory opened whole: one plate the Tab/I toggle
+	# puts over the field, carrying the sacks, the pouch, the flask and the
+	# basket. It is loaded here for the same reason as the rest - the name and
+	# the size are the manifest's, and the game draws it at 1:1 only.
+	ui_overlay_panel = _load_plate(ui_cfg, "overlay", "overlay_px")
 	# Two plates for the affordance, one per answer it can give, keyed by the
 	# palette name they are drawn in. That key is the same vocabulary the aim
 	# cursor's brackets are tinted with, so the panel and the mark on the ground

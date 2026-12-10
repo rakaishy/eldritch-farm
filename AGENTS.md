@@ -14,6 +14,7 @@ tools/run.sh --bench 90                           # headless logic self-check
 tools/run.sh --play --capture /abs/day.png --at 60 --phase 0.85   # real render
 tools/run.sh --play --capture /abs/a.png --at 60 --place 21,13 --facing up
 tools/run.sh --play --fullscreen --capture /abs/ui.png --at 90 --phase 0.1 --place 21,13 --facing up
+tools/run.sh --play --fullscreen --capture /abs/satchel.png --at 60 --inv   # with the satchel open
 tools/run.sh --bench 40 --probe                        # layout probe, one line per area
 ```
 
@@ -26,7 +27,10 @@ seen at day and at night without waiting through the 150 s cycle. `--at N` is a
 frame index; captures run under `--fixed-fps 60` so frame N reaches the same
 world state every time. `--place x,y --facing <row name>` stands the player
 where a capture needs a worker and points them at something: a headless run has
-no keyboard, so a shot that is meant to show the aim cursor has to say so. `--probe`
+no keyboard, so a shot that is meant to show the aim cursor has to say so. `--inv`
+opens the satchel overlay for the shot: a still never presses Tab, so a capture
+meant to show the inventory says so, through the same path (`FarmUI.set_open`) the
+toggle key takes and only when asked, so every other run never draws it. `--probe`
 (headless only, `tools/run.sh --bench 40 --probe`) prints one `PROBE-MAP` line per
 area before the `BENCH` line: that area's own door, gate, the direction its door
 opens, its `boundary_x`/`far_x`, its lamp count, how many beds, fallow cells and
@@ -206,8 +210,12 @@ These all cost a debugging cycle to find. Do not re-guess them.
 
 Both steps fail the gate on any `SCRIPT ERROR` / `Parse Error` / unexpected `ERROR:`.
 A Vulkan/swapchain line is expected on a GPU-less box; anything else is the
-project's fault. The run must print a `BENCH` line **and** a
-`TEST sown watered reaped uprooted ok` line.
+project's fault. The run must print a `BENCH` line **and** two `TEST` lines:
+`TEST sown watered reaped uprooted ok` (`FarmWork.self_test()`) and
+`TEST satchel mirrors store pouch flask basket ok` (`FarmUI.self_test()`, which
+runs after the farm check because its basket rows mirror the harvest that check
+just made). Both live in the same `accepts("sow")` block of `main.gd`, so a
+`map=wood` run still prints `TEST skipped` for both.
 
 The bounded run is also the behaviour test: `FarmWork.self_test()` asserts the
 farm rules listed under "Farm rules the gate enforces" and returns the failures
@@ -504,6 +512,16 @@ layer. Nothing in `src/` names a species, a sheet, or a frame count.
   it, so misreading the sky does not also spend the seed. All four are asserted
   (`store_total` unchanged by a sow/refusal, a refusal that plants and a refusal
   that spends both fail the gate).
+- **The context key (`F`) is a forwarder, so the gate asserts it can neither
+  bypass nor invent a cost** — the same pose, the same panel, and `F` spends
+  exactly what the offered key spends, in three places: (1) at the map's own
+  spawn, where the ground below offers no key, `F` refuses and flask, store and
+  pouch all stay put; (2) on a ripe wild plant the wood's sky refuses by day, the
+  named gather key spends nothing and `F` spends nothing either — a forwarder
+  cannot be a bypass; (3) back under the night sky, where the panel offers water
+  in gold over the gathered plant, `F` waters it and costs exactly the one flask
+  charge the water key charges. The success half (3) is what proves `F` does the
+  offering's work, not just its refusals.
 - Verbs act along the facing ray: the first plant within `REACH` (3) steps, else
   the first empty tilled cell, and `_is_soil()` reads that back from the ground
   layer of the current area instead of copying the bed layout. One press per action
@@ -513,6 +531,19 @@ layer. Nothing in `src/` names a species, a sheet, or a frame count.
   and the panel's glyph read from, so a prompt naming `J` cannot name a key this
   build would not accept — asserted by `seed_key(day_kind)` round-tripping the
   manifest string.
+- **`F` is the context key and `Tab`/`I` the satchel, both appended after the
+  seed keys and apart from the verbs.** `KEY_CONTEXT` (`F`) is pushed onto `_keys`
+  *last* and is deliberately not in `_key_of_verb`, so it answers to no job and
+  the legend never names it; `VERB_CHARS` is not extended either, which is why a
+  prompt never prints `F`. A build-time `assert(not _seed_key.has(KEY_CONTEXT))`
+  fails if a manifest ever hands out `F` as a seed key, so the one key two things
+  answer to is caught at load, not at play. `_press` forwards `F` to
+  `_press_context()`, which runs the *same* `_press(_hint_code)` the offered key
+  would — the context key decides nothing, so a refusal, a cost or a yield is
+  whatever the offered verb makes it — and refuses with "nothing to do here" when
+  the panel offers no key. `Tab`/`I` (`FarmUI.TOGGLE_KEYS`) toggle the satchel
+  overlay, edge-detected and refused mid-crossing like every other input. Its
+  three cost-equivalence asserts are under "Farm rules the gate enforces".
 - **A map owns its verbs.** `MapArea.verbs` is a list of job *names* that ground
   answers to — the farmstead has `sow/water/reap/uproot`, the wood
   `gather/water/reap/uproot` — and `FarmWork._verb_open(verb)` is the only
@@ -1008,6 +1039,37 @@ submission only.
   exactly one slot, the one the pouch holds. The ring's ground is transparent,
   so the icon stays readable under it: that move is the whole "switching seed is
   visible" affordance.
+- The satchel overlay (`inv_overlay_216x264.png`, opened with `Tab`/`I` or
+  `--inv`) is a window over the field, not part of the left column, and it is
+  proven in a fullscreen `--inv` capture the way every plate here is. It lands at
+  png **(372,138)** — the layer's own (12,12) offset plus `OVERLAY_AT (360,126)`,
+  which centres the 216x264 plate in the 960x540 design viewport ((960-216)/2,
+  (540-264)/2) — so like the readout (12,12), the seed panel (12,116) and the
+  hint panel (12,228) it sits at a raw png coordinate whatever the window or the
+  camera. On the plate: title at (8,8), the five seed icons at (8,28) on the
+  manifest's own pitch, counts 4px under them, two `stone_mid` rules at rows 76
+  and 132, then the pouch (8,84) and flask (8,104) lines, then the basket rows at
+  (8, 138+20*i) growing on demand. Measured in the day capture: the border and
+  both rules read `stone_mid` and all **1356** of the plate's `stone_mid` px
+  match, the empty interior is `ink`, and the whole-box AE against the art
+  (**1316**) is exactly the label/icon/ring footprint. The overlay is the
+  **only** thing a `--inv` run changes: against the no-`--inv` twin the overlay
+  box is AE=**13450** while the HUD column, the world to the right and the strips
+  above and below are all AE=**0**, so the whole screen differs at exactly the
+  box. The seed row copies the always-on panel's geometry from the manifest — all
+  five icons match their `seed_<id>_16x16.png` at **124 of 124** opaque px in
+  *both* plates, the count and pouch bands are AE=**0** against the panel's, and
+  the hand ring matches at **188/188** over the held seed and **0/188** over the
+  next slot. It is unmodulated like the rest of the HUD: the overlay box is
+  AE=**0** between day and night while the map under it changes at AE=**84707**,
+  and the readout's legend band is AE=**0** open vs closed. The basket is the one
+  section a still cannot show full, because a capture run carries no `bench=` and
+  starts with an empty basket — the row-0 band is **0** parchment px, the honest
+  empty state — so the rows' growth and their tally are proven by the gate's
+  satchel self-test instead, which runs after the farm check has left the basket
+  holding a day crop's species id *and* a night crop's item name (two distinct
+  names, so the row count is a real assertion, not a 0==0) and reads both plates
+  back against the live model.
 - The readout's `fps` field is the one value that can break a capture pair, so
   under `--fixed-fps` the HUD prints the pinned rate; with that in place two runs
   at the same `--at`/`--phase`/`--place` are **byte-identical** (`cmp` clean),

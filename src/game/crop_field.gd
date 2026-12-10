@@ -233,6 +233,22 @@ func basket_count() -> int:
 	return total
 
 
+func yield_names() -> PackedStringArray:
+	# Every name a harvest can put in the basket, read the way `_take_yield`
+	# reads it: an option of "self" is the species' own head, any other option
+	# is an item name. The inventory overlay sizes its basket section against
+	# this list, so the row count is answered from the manifest rather than
+	# typed into the UI - a species the manifest grows a new yield for moves
+	# the claim here first, instead of writing a row past the plate in a capture.
+	var names: PackedStringArray = []
+	for index in species.size():
+		for option in species[index]["yield"]:
+			var entry_name := species_id(index) if String(option) == "self" else String(option)
+			if not names.has(entry_name):
+				names.append(entry_name)
+	return names
+
+
 func _basket_note(name: String) -> void:
 	# The basket is the record that a harvest happened; the names come from the
 	# manifest's yield list, never from anything the verb invents.

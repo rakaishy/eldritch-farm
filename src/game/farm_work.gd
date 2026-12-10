@@ -27,7 +27,10 @@ extends Node2D
 ## it". `hint_key`/`hint_text`/`hint_ok` are that answer, computed from the
 ## same `_find_aim()` and the same rule calls the verbs use, so the affordance
 ## the UI shows and the verb that runs cannot drift apart - and the self-test
-## presses the key the hint named and requires it to work.
+## presses the key the hint named and requires it to work. The context key
+## (`KEY_CONTEXT`) forwards to whichever key the hint named, so the self-test
+## presses that too: it has to water where the named key waters, and refuse
+## where the panel refuses, because a forwarder is not a second rule.
 
 const KEY_SOW := KEY_J
 const KEY_WATER := KEY_K
@@ -39,6 +42,13 @@ const KEY_UPROOT := KEY_SEMICOLON
 # different seed, which is what the deferred seed-collecting pass was written
 # against.
 const KEY_GATHER := KEY_G
+# The context key. It is not a sixth verb and never enters `verb_legend`: it
+# presses whatever key the panel is offering right now, so the player can play
+# by watching the prompt instead of learning five letters. The panel keeps
+# printing the real key, and F only removes the translation step between it
+# and the hand - the offered key's own verb makes every outcome, cost and
+# refusal, so the context key cannot become a second rule.
+const KEY_CONTEXT := KEY_F
 const REACH := 3 # how far down the row a press reaches
 const FLASK_CAP := 3
 # 4.7 has no `Vector2i.NONE`, and world cells are 0-based, so a negative pair
@@ -78,7 +88,7 @@ var hint_ok := false
 var hint_tint := TINT_NO # the plate to draw, by palette name (see `ui.hint_panels`)
 
 var _aim_offsets: Dictionary = {} # facing name -> cell offset, from row_dir
-var _keys: Array[int] = [] # every key this node watches, verbs then seed keys
+var _keys: Array[int] = [] # every key this node watches: verbs, seed keys, then the context key
 var _char_code: Dictionary = {} # character -> key code, inverted from VERB_CHARS
 var _seed_key: Dictionary = {} # key code -> species index
 var _kind_key: PackedInt32Array = PackedInt32Array() # species index -> key code
@@ -132,6 +142,13 @@ func build(asset_kit: AssetKit, world_ref: GameWorld, actor_ref: Actor,
 		_keys.append(code)
 	assert(_seed_key.size() == field.species_count(),
 		"seed keys and species are out of step")
+	# The context key goes last and apart: it answers to no job, so it is not
+	# in `_key_of_verb` and the legend never names it. A manifest that handed
+	# out F as a seed key would collide with it, which fails here rather than
+	# becoming a key two things answer to.
+	assert(not _seed_key.has(KEY_CONTEXT),
+		"the context key collides with a seed key")
+	_keys.append(KEY_CONTEXT)
 	_held.resize(_keys.size())
 	_build_cursor()
 
@@ -201,6 +218,9 @@ func _read_keys() -> void:
 
 
 func _press(key: int) -> void:
+	if key == KEY_CONTEXT:
+		_press_context()
+		return
 	if _seed_key.has(key):
 		pick_seed(int(_seed_key[key]))
 		return
@@ -226,6 +246,18 @@ func _press(key: int) -> void:
 			_do_uproot()
 		KEY_GATHER:
 			_do_gather()
+
+
+func _press_context() -> void:
+	# F does the thing the panel is offering: the same `_press` the named key
+	# would run, so a refusal, a cost or a yield is whatever the offered key's
+	# own verb makes it - the context key decides nothing. With nothing offered
+	# the press refuses like any other: it spends nothing and names where it
+	# would work, which is the third kind of news the status line can carry.
+	if not hint_on or _hint_code == KEY_NONE:
+		_refuse("nothing to do here: stand where the panel offers a key")
+		return
+	_press(_hint_code)
 
 
 # `pick_seed` is public because it is a verb: the number keys go through it, and
@@ -854,6 +886,27 @@ func self_test() -> PackedStringArray:
 	# player where the player was.
 	var pose := actor.position
 	var facing := actor.facing_name
+	# --- the context key, where there is nothing to do ---------------------
+	# F forwards to whatever key the panel offers, so its refusal half is the
+	# half with no key to forward: a pose on this place's own spawn, facing the
+	# open ground below the lane, where no plant and no tilled cell is in reach
+	# and the panel stays hidden. F must spend nothing there and name the
+	# refusal, not fail silently - the same third kind of news a wrong-key press
+	# gives. The pose is the map's declared spawn, not a typed coordinate, so
+	# the claim is "the ground I arrive on offers nothing below it", which is a
+	# layout fact this test reads back rather than one it assumes.
+	actor.position = Grid.feet_px(world.current.spawn)
+	actor.facing_name = "down"
+	_update_aim()
+	_update_hint()
+	if hint_on:
+		fails.append("the spawn pose offered a key the ground below it cannot work")
+	var flask_ctx := flask
+	var store_ctx := field.store_total()
+	var pouch_ctx := hand_count
+	_press(KEY_CONTEXT)
+	if flask != flask_ctx or field.store_total() != store_ctx or hand_count != pouch_ctx:
+		fails.append("the context key spent something where the panel offered nothing")
 	# --- the aim ray ------------------------------------------------------
 	# A verb has to land on the ground the worker is looking at, so the test
 	# stands the actor where a worker would stand and checks what the ray hits.
@@ -1159,6 +1212,15 @@ func self_test() -> PackedStringArray:
 			fails.append("a gathering the panel refused spent a seed")
 		elif field.stage_of(gathered) != field.frames - 1:
 			fails.append("a gathering the panel refused changed the plant")
+		# The context key refuses where the named key refuses: same pose, same
+		# panel, and F spends nothing either. A forwarder cannot be a bypass -
+		# whatever the panel will not do through its own key, it will not do
+		# through the key that forwards to it.
+		var stage_ctx := field.stage_of(gathered)
+		var flask_refuse := flask
+		_press(KEY_CONTEXT)
+		if field.stage_of(gathered) != stage_ctx or flask != flask_refuse:
+			fails.append("the context key spent something on a refusal the panel showed")
 		# Back under the sky the wood belongs to: the same key, now promised
 		# in gold, and it works.
 		cycle.phase = 0.85
@@ -1185,6 +1247,23 @@ func self_test() -> PackedStringArray:
 			fails.append("a gathered plant does not ask for water again")
 		elif field.ripe(gathered):
 			fails.append("a gathered plant went on holding its seed")
+		# And where the panel offers in gold, F does the offering's work: the
+		# gathered plant now asks for water, the panel says so with the water
+		# key, and F - forwarding to that key - waters it and pays the charge
+		# the water key pays. This is the success half of the context key; the
+		# refusal above only proves it can say no.
+		_update_hint()
+		if hint_key != _key_char(KEY_WATER) or not hint_ok:
+			fails.append("the gathered plant did not offer water to the context key (%s/%s)"
+				% [hint_key, hint_text])
+		else:
+			var flask_offer := flask
+			var thirsty_ctx := field.needs_water(gathered)
+			_press(KEY_CONTEXT)
+			if not thirsty_ctx or field.needs_water(gathered):
+				fails.append("the context key did not water the plant the panel offered water for")
+			elif flask != flask_offer - 1:
+				fails.append("the context key's watering did not cost the flask charge the water key charges")
 	# ---------- the places, one at a time -----------------------------------
 	# What the split promises the player, asked of every registered area in
 	# turn rather than of two named ones: the readout names the ground under
